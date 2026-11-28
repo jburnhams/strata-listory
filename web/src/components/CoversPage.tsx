@@ -5,7 +5,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router'
 import { ZoomIn } from 'lucide-react'
 import { AsyncButton, Button, DataView, Disclosure, EmptyState, Field, IconButton, Input, Lightbox, NativeSelect, PageHeader, Skeleton, Status, Tabs, Tooltip, format, useAsyncAction, useJob, type Tone } from 'strata-react'
-import { api, coverApi, type CoverJob, type CoverMatch, type CoverRecording, type CoverFiles, type CoverPicture, type CoverRow, type CoverSort, type CoverStatus } from '../api'
+import { api, coverApi, withBase, type CoverJob, type CoverMatch, type CoverRecording, type CoverFiles, type CoverPicture, type CoverRow, type CoverSort, type CoverStatus } from '../api'
 import { size } from './FilesPage'
 import { hours } from './ListensPage'
 
@@ -64,7 +64,7 @@ const from = (p: CoverPicture) => [...new Set(p.sources.map(s => name(s.source))
 function Thumb({ p, big, onZoom }: { p: CoverPicture; big?: boolean; onZoom: () => void }) {
   return (
     <div className={`relative ${big ? 'w-48' : 'w-full'} shrink-0`}>
-      <img src={coverApi.image(p.image_id, big ? 480 : 320)} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-control bg-muted object-contain" />
+      <img src={withBase(p.thumb)} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-control bg-muted object-contain" />
       <IconButton icon={ZoomIn} label={`Magnify cover ${p.width} by ${p.height}, from ${from(p)}`} variant="ghost" size="sm" className="absolute right-1 top-1 bg-card/80" onClick={e => { e.stopPropagation(); onZoom() }} />
     </div>
   )
@@ -163,7 +163,7 @@ function Card({ row, onPick, onBack, onChanged }: { row: CoverRow; onPick: (row:
   const shown = saved ?? best   // what stands: the saved cover, or the suggestion that Accept saves
   const selected = row.covers.find(p => p.image_id === highlight) ?? shown
   const others = row.covers.length - 1
-  const items = row.covers.map(p => ({ id: String(p.image_id), src: coverApi.image(p.image_id), label: `Cover ${p.width} by ${p.height}, from ${from(p)}`, natural: [p.width, p.height] as const }))
+  const items = row.covers.map(p => ({ id: String(p.image_id), src: withBase(p.src), label: `Cover ${p.width} by ${p.height}, from ${from(p)}`, natural: [p.width, p.height] as const }))
   return (
     <article aria-label={row.label} className="space-y-3 rounded-surface border border-border bg-card p-4">
       <header className="flex flex-wrap items-baseline gap-2">

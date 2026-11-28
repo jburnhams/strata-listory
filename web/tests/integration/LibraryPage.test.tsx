@@ -10,7 +10,7 @@ describe('LibraryPage', () => {
     expect(await screen.findByText('2 listens with a confirmed match and cover · 2 confirmed listens still need a cover')).toBeInTheDocument()
 
     const dragon = screen.getByRole('article', { name: 'Red Dragon' })
-    expect(within(dragon).getByRole('img', { name: 'Cover for Red Dragon' })).toHaveAttribute('src', '/api/covers/image/11?w=240')
+    expect(within(dragon).getByRole('img', { name: 'Cover for Red Dragon' })).toHaveAttribute('src', '/api/files/sig11/covers/thumbs/11-480.jpg')
     expect(within(dragon).getByText('2400×2400')).toBeInTheDocument()
     expect(within(dragon).getByText('Matched to “Red Dragon” by Thomas Harris · 24 files · 12h 05m')).toBeInTheDocument()
     expect(within(dragon).getByRole('link', { name: '/audio/Red Dragon' })).toHaveAttribute('href', '/files?group=2')

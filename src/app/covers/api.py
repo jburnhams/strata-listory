@@ -3,13 +3,9 @@
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import subprocess
 import threading
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -145,6 +141,8 @@ def _card(s: Session, listen: Listen, run: CoverRun, chosen: dict | None, info: 
     covers = [  # best fit first: the page shows the first one already selected
         dict(
             image_id=x.group["image"].id,
+            src=R.full_link(x.group["image"]),
+            thumb=R.thumb_link(x.group["image"].sha256),
             width=x.group["image"].width,
             height=x.group["image"].height,
             bytes=x.group["image"].size,
@@ -344,31 +342,6 @@ def unaccept(listen_id: int, s: Session = Depends(get_session)):
         raise HTTPException(409, str(e))
     s.commit()
     return dict(ok=True)
-
-
-@router.get("/image/{image_id}")
-def image(image_id: int, w: int = 0, s: Session = Depends(get_session)):
-    """The stored picture; `w` asks for a JPEG thumbnail that many pixels wide (made once and kept)."""
-    img = s.get(CoverImage, image_id)
-    if img is None or not os.path.exists(R.image_path(img)):
-        raise HTTPException(404, "no such picture")
-    path = R.image_path(img)
-    if w and (ffmpeg := shutil.which("ffmpeg")):
-        w = max(32, min(w, 1200))
-        thumb = os.path.join(R.folder(), "thumbs", f"{img.sha256}-{w}.jpg")
-        if not os.path.exists(thumb):
-            os.makedirs(os.path.dirname(thumb), exist_ok=True)
-            r = subprocess.run(
-                [ffmpeg, "-v", "error", "-y", "-i", path, "-vf", f"scale={w}:-2", "-frames:v", "1", "-q:v", "4", thumb],
-                capture_output=True,
-                timeout=60,
-            )
-            if r.returncode:
-                return FileResponse(path, headers={"Cache-Control": "public, max-age=31536000, immutable"})
-        return FileResponse(
-            thumb, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000, immutable"}
-        )
-    return FileResponse(path, headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
 class RunIn(BaseModel):

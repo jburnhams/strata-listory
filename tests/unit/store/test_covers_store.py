@@ -9,6 +9,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pictures import jpeg, png
 from sqlalchemy import select
+from sqlalchemy.orm import Session
+from strata_python import web
 
 from app.covers import api as capi
 from app.covers import fit, imaging
@@ -225,6 +227,30 @@ def test_near_duplicates_of_one_cover_are_one_entry_with_the_largest_standing_fo
     ]  # a different shape is a different cover
 
 
+def test_no_connection_is_held_while_the_sources_search_or_a_picture_downloads(s, monkeypatch):
+    """The shared Postgres ends a session left idle in a transaction for 2 min (strata-python's pool), and a search
+    that held one across the network starved the other apps: the reads are committed before the sources run, and the
+    run before each download."""
+    a = make_listen(s, "A")
+    s.commit()
+    pool = s.get_bind().pool
+    held = {}
+
+    def get(url, **k):
+        held["download"] = pool.checkedout()
+        return R.net.Reply(200, png(900, 900))
+
+    def search(ctx):
+        held["search"] = pool.checkedout()
+        its = [S.Item("audible", "1", "", "https://x/ok.png")]
+        return its, S.record("audible", its, [])
+
+    monkeypatch.setattr(R.net, "get", get)
+    run = R.search(s, a, run_sources=[("audible", search)])
+    assert held == dict(search=0, download=0)
+    assert run.sources[0]["count"] == 1 and run.finished_at is not None
+
+
 def test_downloaded_addresses_are_fetched_once_and_failures_are_recorded(s, monkeypatch):
     a, b = make_listen(s, "A"), make_listen(s, "B")
     fetched = []
@@ -305,11 +331,21 @@ def test_api_lists_searched_listens_with_their_covers_and_reasons_and_saves_the_
     assert client.post(f"/api/covers/{a.id}/choose", json=dict(image_id=None)).json()["chosen"] is None
     assert client.post("/api/covers/9999/choose", json=dict(image_id=big)).status_code == 404
     assert client.post(f"/api/covers/{a.id}/choose", json=dict(image_id=9999)).status_code == 404
-    img = client.get(f"/api/covers/image/{big}")
-    assert img.status_code == 200 and img.content.startswith(b"\xff\xd8\xff")
-    assert client.get("/api/covers/image/9999").status_code == 404
-    monkeypatch.setattr(capi.shutil, "which", lambda name: None)
-    assert client.get(f"/api/covers/image/{big}", params=dict(w=100)).status_code == 200  # no ffmpeg: the full picture
+    # the pictures come by signed links, served from disk with no database (covers.run.links)
+    web.add_files(app, R.links(), fill=R.fill)
+    pic = by["Alpha"]["covers"][0]
+    assert pic["src"].startswith("/api/files/") and pic["thumb"].endswith("-480.jpg")
+    with monkeypatch.context() as m:  # a request that asked the database would fail here
+        m.setattr(Session, "execute", lambda *_a, **_k: pytest.fail("a picture asked the database"))
+        img = client.get(pic["src"])
+        assert img.status_code == 200 and img.content.startswith(b"\xff\xd8\xff")
+        m.setattr(R.shutil, "which", lambda name: None)
+        thumb = client.get(pic["thumb"])  # no ffmpeg: the full picture, kept under the thumbnail's name
+        assert (thumb.status_code, thumb.content) == (200, img.content)
+    signature = pic["src"].split("/")[3]
+    assert client.get(pic["src"].replace(pic["src"].split("/")[-1], "0" * 64 + ".jpg")).status_code == 404
+    assert client.get(f"/api/files/{signature}/links.key").status_code == 404
+    assert client.get(f"/api/covers/image/{big}").status_code == 404  # the old route is gone
 
 
 def test_searches_go_on_the_job_queue_one_per_listen_and_run_as_jobs(s, monkeypatch, tmp_path):

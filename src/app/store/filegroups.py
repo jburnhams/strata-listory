@@ -73,6 +73,11 @@ def probe_missing(s: Session, ids: dict[str, int], *, workers: int = 4) -> int:
         )
     }
 
+    # ffprobe runs outside any transaction: the reads above would otherwise hold a connection idle in a transaction
+    # until the first commit below, and the shared Postgres ends one left so for 2 min. Setting the rows' fields starts
+    # no transaction; each commit below writes the ones done so far.
+    s.commit()
+
     def run(i):
         try:
             return i, probe_file(todo[i]), None
@@ -146,6 +151,8 @@ def scan_files(
     ]
     pending = {p for p, _, _ in todo}
     ids: dict[str, int] = {p: known[p].file_id for p, _, _ in found if p not in pending}
+    live = {p for p, l in known.items() if l.gone_at is None}  # read now: the commits below expire the rows
+    s.commit()  # the reads above end here, so no transaction waits on the first hash
     done = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for (p, z, m), digest in zip(todo, pool.map(lambda t: sha256_of(t[0]), todo)):
@@ -161,15 +168,16 @@ def scan_files(
                 loc.file_id, loc.size, loc.mtime_ns, loc.gone_at = f.id, z, m, None
             ids[p] = f.id
             done += 1
-            if done % 200 == 0:
-                s.commit()
+            # each file's rows are committed before waiting on the next hash, which for a big file on a share can take
+            # minutes: a transaction left idle that long is ended by the shared Postgres (strata-python's 2 min limit)
+            s.commit()
             if progress:
                 progress(done, len(todo), p)
     seen = set(ids)
     for p, loc in known.items():
         if p in seen:
             loc.last_seen = now
-        elif loc.gone_at is None:
+        elif p in live:
             loc.gone_at = now
     s.flush()
     return ids

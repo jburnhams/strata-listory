@@ -137,9 +137,12 @@ def create_app():
         from app.linkage.api import router as matches_router
 
         app.include_router(matches_router)
+        from app.covers import run as covers_run
         from app.covers.api import router as covers_router
 
         app.include_router(covers_router)
+        # cover pictures and thumbnails by the signed links the answers carry: from disk, no database (covers.run.links)
+        web.add_files(app, covers_run.links(), fill=covers_run.fill)
         from app.enrichment.api import router as enrichment_router
 
         app.include_router(enrichment_router)

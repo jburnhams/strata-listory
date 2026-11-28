@@ -782,6 +782,10 @@ def test_enrichment_summary_generation(monkeypatch):
         def __init__(self, items):
             self.items = items
             self.flushed = False
+            self.committed = False
+
+        def commit(self):  # the run is committed before strata-models is asked
+            self.committed = True
 
         def scalars(self, q):
             return self.items
