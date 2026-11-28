@@ -5,7 +5,7 @@ Newest first, grouped by day. One entry per change, in the same commit or PR as 
 ## 2026-11-28
 
 **Jobs give their connection back before slow work; covers by signed link (branch `claude/project-thread-vxhse0`)**
-strata-python's next release (PR #97) bounds every Postgres pool and has the shared server end a session left idle in a transaction for 2 min, after the reels People tab ran the server out of connections. Jonathan asked for every app on the shared database to take the same pool and the same database-free file links. Jobs here read their rows and then waited on the network, ffprobe or ffmpeg inside the same transaction, so they would have been ended mid-job.
+strata-python 0.2.28 (PR #97) bounds every Postgres pool and has the shared server end a session left idle in a transaction for 2 min, after the reels People tab ran the server out of connections. Jonathan asked for every app on the shared database to take the same pool and the same database-free file links. Jobs here read their rows and then waited on the network, ffprobe or ffmpeg inside the same transaction, so they would have been ended mid-job.
 - `src/app/enrichment/run.py`: `fetch` commits its reads before the sources' HTTP calls and writes the run after them; `summarise_run` commits the run before asking strata-models.
 - `src/app/covers/run.py`: `search` runs the sources with the reads committed and commits before each picture's download (a run without `finished_at` is skipped by every reader). **New:** `links()`, `full_link`, `thumb_link` and `fill`: pictures and their 480 px thumbnails reach the page by `strata_python.links` signed links, served from disk with no database lookup; a thumbnail is made on its first request.
 - `src/app/covers/api.py`: each picture in the Covers answer carries `src` and `thumb`. **Removed:** `GET /api/covers/image/{id}?w=`, which looked each picture up in Postgres.
@@ -14,7 +14,7 @@ strata-python's next release (PR #97) bounds every Postgres pool and has the sha
 - `src/app/server/app.py`: `web.add_files` serves the cover links.
 - `web/src/api.ts`, `CoversPage.tsx`, `LibraryPage.tsx`, `ListenPage.tsx`: images use the links; `coverApi.image` is gone. Tests and MSW fixtures follow.
 - Tests: `tests/unit/test_covers.py` (links and `fill`, with and without ffmpeg), `tests/unit/store/test_covers_store.py` (pictures served with the database out of reach; no connection checked out while a source searches or a picture downloads), `tests/unit/test_enrichment.py` (the fakes take a commit).
-- `pyproject.toml`, `uv.lock`: strata-python from PR #97's commit through `[tool.uv.sources]` until 0.2.28 is on PyPI.
+- `pyproject.toml`, `uv.lock`: strata-python `>=0.2.28` from PyPI (locked at 0.2.29), the release with PR #97.
 
 ## 2026-11-25
 

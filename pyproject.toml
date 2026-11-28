@@ -13,7 +13,7 @@ dependencies = [
     "uvicorn",
     "pydantic",
     "zstandard; python_version < '3.14'",
-    "strata-python>=0.2.22,<0.3",   # the strata-check gate and the shared server code (PyPI; the changelog says what each release asks of an app)
+    "strata-python>=0.2.28,<0.3",   # the strata-check gate and the shared server code (PyPI; the changelog says what each release asks of an app)
     "tzdata; sys_platform == 'win32'",
 ]
 
@@ -50,10 +50,6 @@ model = [
 
 [tool.uv]
 default-groups = ["dev", "db"]
-
-[tool.uv.sources]
-# strata-python PR #97 (bounded Postgres pools, signed file links) until 0.2.28 is on PyPI; then this goes and the floor becomes >=0.2.28
-strata-python = { git = "https://github.com/jburnhams/strata-python", rev = "ecc73ea90f0a26f537f1f03e19e7eaf1d87bfb71" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/app"]

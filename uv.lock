@@ -1541,7 +1541,7 @@ model = [
 requires-dist = [
     { name = "fastapi" },
     { name = "pydantic" },
-    { name = "strata-python", git = "https://github.com/jburnhams/strata-python?rev=ecc73ea90f0a26f537f1f03e19e7eaf1d87bfb71" },
+    { name = "strata-python", specifier = ">=0.2.28,<0.3" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
     { name = "uvicorn" },
     { name = "zstandard", marker = "python_full_version < '3.14'" },
@@ -1554,7 +1554,7 @@ audio = [
 ]
 db = [
     { name = "psycopg", extras = ["binary"] },
-    { name = "strata-python", extras = ["db"], git = "https://github.com/jburnhams/strata-python?rev=ecc73ea90f0a26f537f1f03e19e7eaf1d87bfb71" },
+    { name = "strata-python", extras = ["db"] },
 ]
 dev = [
     { name = "diff-cover" },
@@ -1564,7 +1564,7 @@ dev = [
     { name = "pytest-randomly" },
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
-    { name = "strata-python", extras = ["dev"], git = "https://github.com/jburnhams/strata-python?rev=ecc73ea90f0a26f537f1f03e19e7eaf1d87bfb71" },
+    { name = "strata-python", extras = ["dev"] },
 ]
 model = [
     { name = "scikit-learn", specifier = ">=1.7,<2" },
@@ -1574,14 +1574,18 @@ model = [
 
 [[package]]
 name = "strata-python"
-version = "0.2.27"
-source = { git = "https://github.com/jburnhams/strata-python?rev=ecc73ea90f0a26f537f1f03e19e7eaf1d87bfb71#ecc73ea90f0a26f537f1f03e19e7eaf1d87bfb71" }
+version = "0.2.29"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastapi" },
     { name = "pydantic" },
     { name = "pytest" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
     { name = "uvicorn" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/cd/86/1a898e0cd86312f5acdc19b17e50f9ce5c19a2e4c9f489936c5c1ebd8b9e/strata_python-0.2.29.tar.gz", hash = "sha256:777152896c4a03f32751e7003068455bec26368057b4a6f86f235de948e51d5d", size = 353959, upload-time = "2026-11-28T21:20:04.795Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8d/17/d3674979893f3940c3033ec5e0a63ec7ed86770a3f792df5cd27259925c6/strata_python-0.2.29-py3-none-any.whl", hash = "sha256:e0f192bd1fcc16116cce702479eb57adae94558c6510250183707c441c2a2577", size = 247334, upload-time = "2026-11-28T21:20:03.349Z" },
 ]
 
 [package.optional-dependencies]
