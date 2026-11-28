@@ -88,14 +88,14 @@ const listenRows = [
 ]
 export const coverState: { rows: import('../../src/api').CoverRow[]; waiting: number; chosen: { listen: number; image: number | null; via?: string }[]; runs: { ids: number[] | null }[]; sentBack: number[]; job: import('../../src/api').CoverJob } = { rows: [], waiting: 0, chosen: [], runs: [], sentBack: [], job: { running: false, queued: 0, current: '', error: '', failed: [] } }
 export function resetCovers() {
-  const src = (source: string, ref: string, image_id: number, width = 500, height = 500, bytes = 80_000) => ({ source, ref, label: '', url: null, image_id, width, height, bytes })
+  const src = (source: string, ref: string, image_id: number, width = 500, height = 500, bytes = 80_000) => ({ source, ref, label: '', url: null, image_id, width, height, bytes, src: `/api/files/sig${image_id}/covers/${image_id}.jpg`, thumb: `/api/files/sig${image_id}/covers/thumbs/${image_id}-480.jpg` })
   const sig = (name: string, weight: number, detail = '') => ({ name, weight, detail })
   coverState.rows = [
     { listen_id: 1, label: 'Glass Orchard', kind: 'book', run_id: 1, searched: '2026-11-12T10:00:00', added: 1762000000, mtime: 1600000000, state: 'choose', chosen: null,
-      covers: [{ image_id: 11, width: 2400, height: 2400, bytes: 1_500_000, sources: [src('apple', '5', 11, 2400, 2400, 1_500_000), src('audible', 'B0A', 11, 2400, 2400, 1_500_000)], members: [11], score: 5.4, share: 0.93, signals: [sig('audiobook cover', 2, 'apple, audible'), sig('resolution', 1.2, '2400×2400'), { ...sig('this recording', 1.5), prior: 1, learned: true }] }, { image_id: 12, width: 500, height: 750, bytes: 80_000, sources: [src('google', '978', 12, 500, 750)], members: [12], score: 2.6, share: 0.07, signals: [sig('print edition only', -0.5, 'google')] }],
+      covers: [{ image_id: 11, src: '/api/files/sig11/covers/11.jpg', thumb: '/api/files/sig11/covers/thumbs/11-480.jpg', width: 2400, height: 2400, bytes: 1_500_000, sources: [src('apple', '5', 11, 2400, 2400, 1_500_000), src('audible', 'B0A', 11, 2400, 2400, 1_500_000)], members: [11], score: 5.4, share: 0.93, signals: [sig('audiobook cover', 2, 'apple, audible'), sig('resolution', 1.2, '2400×2400'), { ...sig('this recording', 1.5), prior: 1, learned: true }] }, { image_id: 12, src: '/api/files/sig12/covers/12.jpg', thumb: '/api/files/sig12/covers/thumbs/12-480.jpg', width: 500, height: 750, bytes: 80_000, sources: [src('google', '978', 12, 500, 750)], members: [12], score: 2.6, share: 0.07, signals: [sig('print edition only', -0.5, 'google')] }],
       sources: [{ source: 'audible', status: 'found', detail: '', count: 1 }, { source: 'openlibrary', status: 'error', detail: 'error: down', count: 0 }, { source: 'google', status: 'limited', detail: 'rate limited: 9780000000002: HTTP Error 429', count: 0 }] , source: { title: 'Glass Orchard', author: 'Mara Quill', narrator: 'Anna Bell', minutes: 600, year: '1999', files: 12, folder: 'Glass Orchard', path: '/x/Glass Orchard', group_id: 7 }, match: { title: 'Glass Orchard', author: 'Mara Quill', narrator: 'Ben Hart', minutes: 690, year: '1999', recordings: 2, all_recordings: [{ asin: 'B0A', narrator: 'Ben Hart', minutes: 690, year: '2012', format: 'unabridged' }, { asin: 'B0B', narrator: 'Anna Bell', minutes: 600, year: '2015', format: 'abridged' }], probability: 0.99, accepted_by: 'model' } },
     { listen_id: 2, label: 'Salt Roads', kind: 'book', run_id: 2, searched: '2026-11-12T10:05:00', added: 1762500000, mtime: 1700000000, state: 'none', chosen: null, covers: [], sources: [{ source: 'audible', status: 'skipped', detail: 'no ASIN known for this book', count: 0 }, { source: 'apple', status: 'none', detail: '8 results, none with a matching title', count: 0 }], source: { title: 'Salt Roads', author: '', narrator: '', minutes: null, year: '', files: null, folder: '', path: '', group_id: null }, match: null },
-    { listen_id: 3, label: 'Third Book', kind: 'radio_show', run_id: 3, searched: '2026-11-12T10:09:00Z', added: 1761000000, mtime: 1500000000, state: 'chosen', chosen: 31, covers: [{ image_id: 31, width: 800, height: 800, bytes: 90_000, sources: [src('folder', 'cover.jpg', 31, 800, 800, 90_000)], members: [31, 32], score: 1.8, share: 1, signals: [sig('from the listen\'s files', 1)] }], sources: [], source: { title: 'Third Book', author: 'Mara Quill', narrator: 'Anna Bell', minutes: 600, year: '1999', files: 12, folder: 'Glass Orchard', path: '/x/Third Book', group_id: null }, match: { title: 'Glass Orchard', author: 'Mara Quill', narrator: 'Ben Hart', minutes: 690, year: '1999', recordings: 2, all_recordings: [{ asin: 'B0A', narrator: 'Ben Hart', minutes: 690, year: '2012', format: 'unabridged' }, { asin: 'B0B', narrator: 'Anna Bell', minutes: 600, year: '2015', format: 'abridged' }], probability: 0.99, accepted_by: 'model' } },
+    { listen_id: 3, label: 'Third Book', kind: 'radio_show', run_id: 3, searched: '2026-11-12T10:09:00Z', added: 1761000000, mtime: 1500000000, state: 'chosen', chosen: 31, covers: [{ image_id: 31, src: '/api/files/sig31/covers/31.jpg', thumb: '/api/files/sig31/covers/thumbs/31-480.jpg', width: 800, height: 800, bytes: 90_000, sources: [src('folder', 'cover.jpg', 31, 800, 800, 90_000)], members: [31, 32], score: 1.8, share: 1, signals: [sig('from the listen\'s files', 1)] }], sources: [], source: { title: 'Third Book', author: 'Mara Quill', narrator: 'Anna Bell', minutes: 600, year: '1999', files: 12, folder: 'Glass Orchard', path: '/x/Third Book', group_id: null }, match: { title: 'Glass Orchard', author: 'Mara Quill', narrator: 'Ben Hart', minutes: 690, year: '1999', recordings: 2, all_recordings: [{ asin: 'B0A', narrator: 'Ben Hart', minutes: 690, year: '2012', format: 'unabridged' }, { asin: 'B0B', narrator: 'Anna Bell', minutes: 600, year: '2015', format: 'abridged' }], probability: 0.99, accepted_by: 'model' } },
   ]
   coverState.waiting = 2; coverState.chosen = []; coverState.runs = []; coverState.sentBack = []; coverState.job = { running: false, queued: 0, current: '', error: '', failed: [] }
 }
@@ -156,7 +156,7 @@ export function resetConfig() {
   }, {})
   const second = syncConfig({
     listen_id: 3, label: 'Dead Ringers', kind: 'radio_series', status: 'identified',
-    cover: { image_id: 31, width: 800, height: 800 },
+    cover: { image_id: 31, width: 800, height: 800, thumb: '/api/files/sig31/covers/thumbs/31-480.jpg' },
     work: null, recordings: [],
     inputs: [{ part_id: 3, group_id: null, path: '/audio/Dead Ringers', files: 6, minutes: 180, relation: 'copy' }],
     minutes: 180, files: 6, path: '/audio/Dead Ringers', group_id: null,
@@ -172,7 +172,7 @@ export function resetConfig() {
     ],
   }, {})
   configState.library = [
-    { ...configState.config, cover: { image_id: 11, width: 2400, height: 2400 }, minutes: 725, files: 24, path: '/audio/Red Dragon', group_id: 2, mtime: 1600000000 },
+    { ...configState.config, cover: { image_id: 11, width: 2400, height: 2400, thumb: '/api/files/sig11/covers/thumbs/11-480.jpg' }, minutes: 725, files: 24, path: '/audio/Red Dragon', group_id: 2, mtime: 1600000000 },
     { ...second, mtime: 1700000000 },
   ]
 }

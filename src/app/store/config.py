@@ -327,7 +327,7 @@ def config(s: Session, listen: Listen, *, audible=None) -> dict:
         status=listen.status,
         fields=fields,
         sources=sources,
-        cover=cover.value if cover else None,
+        cover=_cover(cover.value) if cover else None,
         work=facts["work"],
         recordings=facts["recordings"],
     )
@@ -1063,8 +1063,12 @@ def export_listen(
         os.makedirs(os.path.dirname(out_dir), exist_ok=True)
         with open(out_dir + ".lock", "w", encoding="utf8") as f:
             json.dump(dict(listen_id=listen.id), f)
+    listen_id = listen.id
     try:
         report_progress("Exporting MP3s…", 0, len(plan["chapters"]))
+        # The export runs ffmpeg for up to hours: end the reads' transaction first, so its connection goes back to the
+        # pool (the shared Postgres ends a session left idle in a transaction for 2 min). The writes below start a new one.
+        s.commit()
         summary = R.execute(book, plan, force=owns_existing)
         L.choose(
             s,
@@ -1087,7 +1091,7 @@ def export_listen(
         return summary
     finally:
         with _EXPORT_DEST_LOCK:
-            if _ACTIVE_EXPORTS.get(out_dir) == listen.id:
+            if _ACTIVE_EXPORTS.get(out_dir) == listen_id:
                 _ACTIVE_EXPORTS.pop(out_dir, None)
             try:
                 os.remove(out_dir + ".lock")
@@ -1106,3 +1110,13 @@ def export_job(listen_id: int, *, noise_reduction: bool = False) -> dict[str, An
         res = export_listen(s, listen, noise_reduction=noise_reduction, actor_ref="job")
         s.commit()
         return res
+
+
+def _cover(value: Any) -> Any:
+    """The chosen cover as the page gets it: the stored choice plus its thumbnail's signed link (`covers.run.links`),
+    so the page loads it with no database lookup."""
+    from app.covers import run as covers_run
+
+    if isinstance(value, dict) and value.get("sha256"):
+        return dict(value, thumb=covers_run.thumb_link(str(value["sha256"])))
+    return value

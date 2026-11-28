@@ -222,15 +222,22 @@ def context(s: Session, listen: Listen) -> sources.Context:
 def fetch(s: Session, listen: Listen, *, run_sources=None) -> EnrichmentRun:
     """Query all sources for one listen and record the run and every source's result."""
     ctx = context(s, listen)
-    run = EnrichmentRun(listen_id=listen.id, listen_changed_at=changed_at(s, listen.id), sources=[])
+    listen_id, changed = listen.id, changed_at(s, listen.id)
+    # The sources are HTTP calls that can take minutes together: give the connection back while they run, since the
+    # shared Postgres ends a session left idle in a transaction for 2 min (strata-python's pool). Nothing is written yet,
+    # so this ends only the reads; the run and its results are written after, in a new transaction.
+    s.commit()
+    found: list[tuple[list[Any], dict[str, Any]]] = []
+    for name, fn in sources.SOURCES if run_sources is None else run_sources:
+        try:
+            found.append(fn(ctx))
+        except Exception as e:  # a source's bug must not stop the others
+            found.append(([], dict(source=name, status="error", detail=f"{type(e).__name__}: {e}", count=0)))
+    run = EnrichmentRun(listen_id=listen_id, listen_changed_at=changed, sources=[])
     s.add(run)
     s.flush()
     statuses: list[dict[str, Any]] = []
-    for name, fn in sources.SOURCES if run_sources is None else run_sources:
-        try:
-            items, status = fn(ctx)
-        except Exception as e:  # a source's bug must not stop the others
-            items, status = [], dict(source=name, status="error", detail=f"{type(e).__name__}: {e}", count=0)
+    for items, status in found:
         for it in items:
             s.add(
                 EnrichmentResult(
@@ -335,10 +342,13 @@ def summarise_run(
     title, inputs = build_summary_inputs(s, listen, summary_data)
     if not inputs:
         return False
+    # strata-models can take a minute: commit the run first, so no connection is held idle in a transaction meanwhile
+    listen_id = listen.id
+    s.commit()
     try:
         res = (call_fn or call_strata_models_summarise)(title, inputs)
     except (OSError, urllib.error.URLError, ValueError, RuntimeError, TimeoutError) as e:
-        log.warning("enrichment summarise skipped for listen %s: %s", listen.id, e)
+        log.warning("enrichment summarise skipped for listen %s: %s", listen_id, e)
         return False
     if not res:
         return False

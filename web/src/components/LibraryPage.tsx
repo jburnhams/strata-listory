@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router'
 import { Button, DataView, EmptyState, Field, Input, MediaPlayer, NativeSelect, PageHeader, SPEECH_RATES, Skeleton, Status, format, useLoad } from 'strata-react'
-import { coverApi, listenApi, type ConfigColumn, type ConfigField, type LibrarySort, type ListenConfig } from '../api'
+import { listenApi, withBase, type ConfigColumn, type ConfigField, type LibrarySort, type ListenConfig } from '../api'
 import { EnrichmentPanel, RatingsLine } from './EnrichmentPanel'
 import { KIND_LABEL, hours } from './ListensPage'
 
@@ -115,9 +115,9 @@ function LibraryCard({
   return (
     <article aria-label={item.label} className="space-y-4 rounded-surface border border-border bg-card p-4">
       <header className="flex flex-wrap items-start gap-4">
-        {item.cover && (
+        {item.cover?.thumb && (
           <Link to={`/covers?state=all&q=${encodeURIComponent(item.label)}`} className="shrink-0" title="Change cover on the Covers page">
-            <img src={coverApi.image(item.cover.image_id, 240)} alt={`Cover for ${item.label}`} className="w-24 rounded-control bg-muted object-contain" />
+            <img src={withBase(item.cover.thumb)} alt={`Cover for ${item.label}`} className="w-24 rounded-control bg-muted object-contain" />
           </Link>
         )}
         <div className="min-w-0 flex-1 space-y-1">

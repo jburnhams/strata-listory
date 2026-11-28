@@ -172,7 +172,7 @@ export interface EnrichmentSummary {
 }
 export interface ListenConfig {
   listen_id: number; label: string; kind: string; status: string; fields: ConfigField[]; sources?: ConfigColumn[]
-  cover: { image_id: number; width: number; height: number } | null
+  cover: { image_id: number; width: number; height: number; thumb?: string } | null  // thumb: a signed link (no database), absent on a choice stored without its picture's hash
   work: { id: number; title: string; authors: string[]; year: number | null } | null
   recordings: { asin: string; region: string; title: string; narrators: string[]; runtime_minutes: number | null; release: string | null; abridged: boolean | null }[]
   inputs: { part_id: number; group_id: number | null; path: string | null; files: number; minutes: number; relation: string }[]
@@ -200,10 +200,11 @@ export const listenApi = {
 }
 
 // Covers (src/app/covers/api.py): listens a cover search has run on, the distinct pictures found (with every source that offered each) or why none, and the preferred one.
-export interface CoverSource { source: string; ref: string; label: string; url: string | null; image_id: number; width: number; height: number; bytes: number }
+export interface CoverSource { source: string; ref: string; label: string; url: string | null; image_id: number; width: number; height: number; bytes: number; src: string; thumb: string }
 /** One reason a picture ranks where it does: its weight in the score, the hand-set `prior` when learning moved it, and what was seen. */
 export interface CoverSignal { name: string; weight: number; detail: string; prior?: number; learned?: boolean }
-export interface CoverPicture { image_id: number; width: number; height: number; bytes: number; sources: CoverSource[]; members: number[]; score: number; share: number; signals: CoverSignal[] }
+// src and thumb are signed links to the picture and its thumbnail (strata-python's Links): served from disk with no database lookup
+export interface CoverPicture { image_id: number; src: string; thumb: string; width: number; height: number; bytes: number; sources: CoverSource[]; members: number[]; score: number; share: number; signals: CoverSignal[] }
 export interface CoverStatus { source: string; status: 'found' | 'none' | 'error' | 'limited' | 'skipped' | 'not_found'; detail: string; count: number }
 export interface CoverSide { title: string; author: string; narrator: string; minutes: number | null; year: string }
 export interface CoverFiles extends CoverSide { files: number | null; folder: string; path: string; group_id: number | null }
@@ -218,7 +219,6 @@ export const coverApi = {
   choose: (listenId: number, imageId: number | null, via: 'pick' | 'accept' = 'pick') => req<{ ok: boolean; chosen: number | null }>(`/api/covers/${listenId}/choose`, send('POST', { image_id: imageId, via })),
   run: (listenIds?: number[], force = false) => req<{ queued: number; listen_ids: number[] }>('/api/covers/run', send('POST', { listen_ids: listenIds ?? null, force })),
   unaccept: (listenId: number) => req<{ ok: boolean }>(`/api/covers/${listenId}/unaccept`, send('POST', {})),
-  image: (id: number, w = 0) => withBase(`/api/covers/image/${id}${w ? `?w=${w}` : ''}`),
 }
 
 // The match queue (src/app/linkage/api.py): book listens with the model's candidate works, easiest first; answers become labels for the next fit.

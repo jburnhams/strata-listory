@@ -124,7 +124,7 @@ describe('CoversPage', () => {
   it('lists every recording a merged picture stands for, not only the first', async () => {
     server.use(http.get('/api/covers', () => {
       const row = coverState.rows[0]
-      const merged = { ...row.covers[0], sources: [...row.covers[0].sources, { source: 'audnexus', ref: 'B0B', label: '', url: null, image_id: 11, width: 2400, height: 2400, bytes: 1_500_000 }] }
+      const merged = { ...row.covers[0], sources: [...row.covers[0].sources, { source: 'audnexus', ref: 'B0B', label: '', url: null, image_id: 11, width: 2400, height: 2400, bytes: 1_500_000, src: '/api/files/sig11/covers/11.jpg', thumb: '/api/files/sig11/covers/thumbs/11-480.jpg' }] }
       return HttpResponse.json({ total: 1, counts: { choose: 1, chosen: 0, none: 0 }, waiting: 0, rows: [{ ...row, covers: [merged] }], job: coverState.job })
     }))
     setup(<CoversPage />, { route: '/covers' })

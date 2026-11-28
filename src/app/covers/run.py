@@ -1,11 +1,17 @@
 """The cover job: which listens need a search, what each is known to be, the search itself, and storing what it found."""
 
+import glob
 import hashlib
 import os
+import re
+import shutil
+import subprocess
+import tempfile
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from strata_python.links import Links
 
 from app import settings
 from app.covers import fit, imaging, net, sources
@@ -42,6 +48,70 @@ def folder() -> str:
 
 def image_path(img: CoverImage) -> str:
     return os.path.join(folder(), img.sha256[:2], img.sha256 + img.ext)
+
+
+# Pictures reach the page by signed links (strata_python.links), served from disk with no database: the Covers and
+# Library pages show dozens at once, and a route that looked each one up held a connection of the shared Postgres per
+# picture (the reels People tab ran it out of connections that way, 2026-11-28). A picture is named by its content's
+# hash, so its link is good for ever. Thumbnails are one size, THUMB pixels wide, made on the first request (`fill`).
+THUMB = 480
+_THUMB_PATH = re.compile(r"covers/thumbs/([0-9a-f]{64})-(\d+)\.jpg")
+_links: dict[str, Links] = {}
+
+
+def links() -> Links:
+    """The signer for files under the data folder (its key in `<data_dir>/links.key`), one per data folder."""
+    root = settings.data_dir()
+    if root not in _links:
+        _links[root] = Links(root)
+    return _links[root]
+
+
+def full_link(img: CoverImage) -> str:
+    return links().url(f"covers/{img.sha256[:2]}/{img.sha256}{img.ext}")
+
+
+def thumb_link(sha256: str) -> str:
+    return links().url(f"covers/thumbs/{sha256}-{THUMB}.jpg")
+
+
+def fill(path: str) -> bytes | None:
+    """A thumbnail a link names that is not on disk yet: scaled from the stored picture by ffmpeg, or the picture itself
+    when ffmpeg is missing or fails (the page sizes it). None (404) for anything else."""
+    m = _THUMB_PATH.fullmatch(path)
+    if m is None:
+        return None
+    sha, w = m[1], max(32, min(int(m[2]), 1200))
+    original = next(iter(glob.glob(os.path.join(folder(), sha[:2], glob.escape(sha) + ".*"))), None)
+    if original is None:
+        return None
+    if ffmpeg := shutil.which("ffmpeg"):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "thumb.jpg")
+            r = subprocess.run(
+                [
+                    ffmpeg,
+                    "-v",
+                    "error",
+                    "-y",
+                    "-i",
+                    original,
+                    "-vf",
+                    f"scale={w}:-2",
+                    "-frames:v",
+                    "1",
+                    "-q:v",
+                    "4",
+                    out,
+                ],
+                capture_output=True,
+                timeout=60,
+            )
+            if r.returncode == 0 and os.path.isfile(out):
+                with open(out, "rb") as f:
+                    return f.read()
+    with open(original, "rb") as f:
+        return f.read()
 
 
 def changed_at(s: Session, listen_id: int) -> datetime | None:
@@ -280,7 +350,19 @@ def retrimmed(s: Session, img: CoverImage) -> CoverImage:
 def search(s: Session, listen: Listen, *, run_sources=None) -> CoverRun:
     """Search every source for the listen, download what they offer and record the outcome (every source's status, and a candidate for each picture). `run_sources` replaces the source list (tests)."""
     ctx = context(s, listen)
-    run = CoverRun(listen_id=listen.id, listen_changed_at=changed_at(s, listen.id), sources=[])
+    listen_id, changed = listen.id, changed_at(s, listen.id)
+    # No transaction is held across the network (the sources' searches, each picture's download): the shared Postgres
+    # ends a session left idle in a transaction for 2 min (strata-python's pool), and a held one starves other apps.
+    # So the searches run first with the reads ended, and the run is committed before each download; until its
+    # `finished_at` is set every reader skips it.
+    s.commit()
+    found: list[tuple[list, dict]] = []
+    for name, fn in sources.SOURCES if run_sources is None else run_sources:
+        try:
+            found.append(fn(ctx))
+        except Exception as e:  # a source's bug must not stop the others
+            found.append(([], dict(source=name, status="error", detail=f"{type(e).__name__}: {e}", count=0)))
+    run = CoverRun(listen_id=listen_id, listen_changed_at=changed, sources=[])
     s.add(run)
     s.flush()
     statuses, seen, recorded = (
@@ -288,11 +370,7 @@ def search(s: Session, listen: Listen, *, run_sources=None) -> CoverRun:
         {},
         set(),
     )  # seen: where each address or picture was first met -> its image, so a second source offering the same one keeps its candidate without a second download
-    for name, fn in sources.SOURCES if run_sources is None else run_sources:
-        try:
-            items, status = fn(ctx)
-        except Exception as e:  # a source's bug must not stop the others
-            items, status = [], dict(source=name, status="error", detail=f"{type(e).__name__}: {e}", count=0)
+    for items, status in found:
         kept, failed = 0, []
         for it in items:
             key = it.url or f"{it.source}:{it.ref}"
@@ -308,6 +386,7 @@ def search(s: Session, listen: Listen, *, run_sources=None) -> CoverRun:
                 if img is not None:
                     img = retrimmed(s, img)
                 if img is None:
+                    s.commit()  # before the download (see above)
                     r = net.get(it.url)
                     if r.status == 404:
                         failed.append(f"{it.ref}: no picture there")
@@ -374,6 +453,8 @@ def _entry(c: CoverCandidate, img: CoverImage) -> dict:
         width=img.width,
         height=img.height,
         bytes=img.size,
+        src=full_link(img),
+        thumb=thumb_link(img.sha256),
     )
 
 

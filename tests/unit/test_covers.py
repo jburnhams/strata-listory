@@ -3,6 +3,7 @@
 import struct
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 
 import pytest
 from pictures import jpeg, png, webp_x
@@ -549,3 +550,46 @@ def test_a_listen_of_parts_is_compared_by_the_runtime_of_all_its_parts():
         "/x/Collection/01 Tale",
         1,
     )  # the first part's path stays with its own file group
+
+
+def test_cover_links_are_signed_and_a_missing_thumbnail_is_made_from_the_stored_picture(monkeypatch, tmp_path):
+    from app import settings
+    from app.covers import run as R
+    from app.store import config
+
+    monkeypatch.setattr(settings, "data_dir", lambda: str(tmp_path))
+    sha = "ab" * 32
+    original = tmp_path / "covers" / "ab" / f"{sha}.png"
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b"\x89PNG picture")
+    link = R.thumb_link(sha)
+    assert link.startswith("/api/files/") and link.endswith(f"/covers/thumbs/{sha}-{R.THUMB}.jpg")
+    assert R.links().check(link.split("/")[3], f"covers/thumbs/{sha}-{R.THUMB}.jpg")
+    assert R.full_link(SimpleNamespace(sha256=sha, ext=".png")).endswith(f"/covers/ab/{sha}.png")
+    monkeypatch.setattr(R.shutil, "which", lambda name: None)  # no ffmpeg: the picture itself, the page sizes it
+    assert R.fill(f"covers/thumbs/{sha}-480.jpg") == b"\x89PNG picture"
+    assert R.fill(f"covers/thumbs/{'cd' * 32}-480.jpg") is None  # no such picture
+    assert R.fill(f"covers/ab/{sha}.png") is None  # only thumbnails are made
+    assert config._cover(dict(image_id=3, sha256=sha))["thumb"] == link
+    assert config._cover(dict(image_id=3)) == dict(image_id=3)  # a choice stored without its hash: no link
+
+
+def test_a_thumbnail_ffmpeg_makes_is_what_fill_returns(monkeypatch, tmp_path):
+    from app import settings
+    from app.covers import run as R
+
+    monkeypatch.setattr(settings, "data_dir", lambda: str(tmp_path))
+    sha = "ef" * 32
+    (tmp_path / "covers" / "ef").mkdir(parents=True)
+    (tmp_path / "covers" / "ef" / f"{sha}.jpg").write_bytes(b"original")
+
+    def ffmpeg(cmd, **k):
+        with open(cmd[-1], "wb") as f:
+            f.write(b"scaled to " + cmd[cmd.index("-vf") + 1].encode())
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(R.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(R.subprocess, "run", ffmpeg)
+    assert R.fill(f"covers/thumbs/{sha}-5000.jpg") == b"scaled to scale=1200:-2"  # capped
+    monkeypatch.setattr(R.subprocess, "run", lambda cmd, **k: SimpleNamespace(returncode=1))
+    assert R.fill(f"covers/thumbs/{sha}-480.jpg") == b"original"  # ffmpeg failed: the picture itself

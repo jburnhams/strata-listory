@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { AsyncButton, DataView, EmptyState, Input, PageHeader, Skeleton, Status, format, useAsyncAction, useLoad } from 'strata-react'
-import { coverApi, listenApi, type ConfigField, type ConfigOption } from '../api'
+import { listenApi, withBase, type ConfigField, type ConfigOption } from '../api'
 import { EnrichmentPanel } from './EnrichmentPanel'
 import { hours } from './ListensPage'
 
@@ -57,7 +57,7 @@ export default function ListenPage() {
             <PageHeader title={d.label} scope="Final configuration: where each value of the finished audiobook comes from"
               finding={{ text: [d.work ? `Matched to “${d.work.title}”${d.work.authors.length ? ` by ${d.work.authors.join(', ')}` : ''}` : 'Not matched to a work yet', `${format.count(d.recordings.length, 'Audible recording')}`, d.inputs.length ? `${format.count(d.inputs.reduce((n, i) => n + i.files, 0), 'file')}, ${hours(d.inputs[0]?.minutes ?? 0)}` : ''].filter(Boolean).join(' · ') }} />
             <section aria-label="Cover" className="flex items-center gap-4 rounded-surface border border-border bg-card p-3">
-              {d.cover ? <img src={coverApi.image(d.cover.image_id, 160)} alt="Chosen cover" className="h-24 rounded-control" /> : <div className="grid h-24 w-16 place-items-center rounded-control bg-muted type-caption text-muted-foreground">none</div>}
+              {d.cover?.thumb ? <img src={withBase(d.cover.thumb)} alt="Chosen cover" className="h-24 rounded-control" /> : <div className="grid h-24 w-16 place-items-center rounded-control bg-muted type-caption text-muted-foreground">none</div>}
               <div className="space-y-1">
                 <p className="type-body">{d.cover ? `Cover chosen, ${d.cover.width}×${d.cover.height}` : 'No cover chosen yet'}</p>
                 <Link className="type-body-sm underline" to={`/covers?state=all&q=${encodeURIComponent(d.label)}`}>{d.cover ? 'Change it on the Covers page' : 'Find and choose one on the Covers page'}</Link>

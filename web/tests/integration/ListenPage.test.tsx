@@ -47,7 +47,7 @@ describe('ListenPage', () => {
   })
 
   it('shows the chosen cover, an unmatched listen and a missing one', async () => {
-    configState.config = { ...configState.config, cover: { image_id: 11, width: 2400, height: 2400 }, work: null, recordings: [], inputs: [{ part_id: 1, group_id: null, path: '/audio/A', files: 1, minutes: 30, relation: 'copy' }, { part_id: 2, group_id: 5, path: '/audio/B', files: 2, minutes: 30, relation: 'part' }] }
+    configState.config = { ...configState.config, cover: { image_id: 11, width: 2400, height: 2400, thumb: '/api/files/sig11/covers/thumbs/11-480.jpg' }, work: null, recordings: [], inputs: [{ part_id: 1, group_id: null, path: '/audio/A', files: 1, minutes: 30, relation: 'copy' }, { part_id: 2, group_id: 5, path: '/audio/B', files: 2, minutes: 30, relation: 'part' }] }
     page()
     expect(await screen.findByText('Cover chosen, 2400×2400')).toBeInTheDocument()
     expect(screen.getByText('Not matched to a work yet · 0 Audible recordings · 3 files, 30m')).toBeInTheDocument()
