@@ -48,6 +48,10 @@ def test_a_replaced_file_is_downloaded_again(monkeypatch, tmp_path):
     (tmp_path / "authors.txt.gz.part").write_bytes(good + b"longer than the file")
     fetch.main()
     assert (tmp_path / "works.txt.gz").read_bytes() == good and len(got) == len(fetch.KINDS)
+    assert (tmp_path / "authors.txt.gz").read_bytes() == good and not list(tmp_path.glob("*.part"))
+    (tmp_path / "ratings.txt.gz").rename(tmp_path / "ratings.txt.gz.part")  # downloaded whole, not yet renamed
+    fetch.main()
+    assert (tmp_path / "ratings.txt.gz").read_bytes() == good and len(got) == len(fetch.KINDS)
     (tmp_path / "deletes.txt.gz").unlink()
     with pytest.raises(ValueError, match="afresh"):
         fetch.main()

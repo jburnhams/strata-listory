@@ -66,43 +66,41 @@ def main():
             return digest.hexdigest() == info["sha1"]
 
         # archive.org replaces a snapshot's files now and then (a half-made dump published first): an earlier copy is fetched again
-        stale = target.exists() and not matches(target)
-        if stale:
+        verified = target.exists() and matches(target)
+        if target.exists() and not verified:
             print(f"{kind}: the file has changed since it was downloaded, fetching it again", flush=True)
             target.unlink()
-        if partial.exists() and partial.stat().st_size > int(info["size"]):
+        # a partial download already as long as the file cannot be resumed: keep it only if it is the file
+        if partial.exists() and partial.stat().st_size >= int(info["size"]) and not matches(partial):
             partial.unlink()
-        if not target.exists():
-            print(f"{kind}: downloading {info['size']} bytes", flush=True)
-            subprocess.run(
-                [
-                    "curl",
-                    "--fail",
-                    "--location",
-                    "--silent",
-                    "--show-error",
-                    "--retry",
-                    "8",
-                    "--retry-delay",
-                    "5",
-                    "--connect-timeout",
-                    "30",
-                    "--continue-at",
-                    "-",
-                    "--output",
-                    str(partial),
-                    url,
-                ],
-                check=True,
-            )
-            candidate = partial
-        else:
-            candidate = target
-        if not matches(candidate):
-            candidate.unlink()  # a resumed download of a file since replaced would never match
-            raise ValueError(f"{kind}: size/checksum mismatch; removed, so the next run downloads it afresh")
-        if candidate != target:
-            candidate.replace(target)
+        if not verified:
+            if not (partial.exists() and partial.stat().st_size == int(info["size"])):
+                print(f"{kind}: downloading {info['size']} bytes", flush=True)
+                subprocess.run(
+                    [
+                        "curl",
+                        "--fail",
+                        "--location",
+                        "--silent",
+                        "--show-error",
+                        "--retry",
+                        "8",
+                        "--retry-delay",
+                        "5",
+                        "--connect-timeout",
+                        "30",
+                        "--continue-at",
+                        "-",
+                        "--output",
+                        str(partial),
+                        url,
+                    ],
+                    check=True,
+                )
+            if not matches(partial):
+                partial.unlink()  # a resumed download of a file since replaced would never match
+                raise ValueError(f"{kind}: size/checksum mismatch; removed, so the next run downloads it afresh")
+            partial.replace(target)
         (args.directory / f"{kind}.download.json").write_text(
             json.dumps(
                 dict(url_effective=url, bytes=int(info["size"]), sha1=info["sha1"], snapshot=args.snapshot), indent=2
