@@ -105,7 +105,7 @@ code also passed all five cross-platform Python unit checks, both web checks,
 and Linux/Windows integration checks. The remaining macOS integration check
 encountered GitHub runner-capacity problems; consult the PR for its latest state.
 
-Install Python 3.11+ (CI covers 3.11–3.13), Node/npm for the web build, and the
+Install Python 3.13+ (CI runs 3.13), Node/npm for the web build, and the
 native audio tools `ffmpeg`, `ffprobe`, `mp3gain` and `fpcalc` (Chromaprint).
 The old machine's `mp3gain` and `fpcalc` were user-local installations; those
 binaries are not part of this transfer. See [audio-tools.md](audio-tools.md).
