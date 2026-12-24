@@ -57,7 +57,7 @@ packages = ["src/app"]
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests/utils"]
 testpaths = ["tests/unit"]
-addopts = "-ra --timeout=300 --ignore=tests/unit/store"       # the Postgres layer needs a server: .github/workflows/store.yml runs tests/unit/store on a throwaway PostgreSQL (with -o addopts=)
+addopts = "-ra --timeout=300 --ignore=tests/unit/store"       # the Postgres layer needs a server: .github/workflows/ci.yml runs tests/unit/store on a throwaway PostgreSQL (with -o addopts=)
 strata_env_prefix = "APP"                                    # strata-python's plugin: APP_HOME and APP_DATA point into a tmp dir for every test
 strata_tuning_vars = ["APP_LIBRARY", "APP_WORKERS", "APP_JOB_TIMEOUT_SECONDS"]
 strata_env = ["APP_COVER_SWEEP_SECONDS=0"]                    # no background sweep of the live catalogue from a test
@@ -71,7 +71,7 @@ markers = [
 [tool.coverage.run]
 source = ["src/app"]
 branch = true
-omit = ["*/__main__.py", "src/app/store/*", "src/app/pipeline_steps.py", "src/app/linkage/apply.py", "src/app/linkage/files.py", "src/app/linkage/api.py", "src/app/linkage/service.py", "src/app/covers/run.py", "src/app/covers/api.py"]     # the Postgres layer is covered by .github/workflows/store.yml (needs a server)
+omit = ["*/__main__.py", "src/app/store/*", "src/app/pipeline_steps.py", "src/app/linkage/apply.py", "src/app/linkage/files.py", "src/app/linkage/api.py", "src/app/linkage/service.py", "src/app/covers/run.py", "src/app/covers/api.py"]     # the Postgres layer is covered by .github/workflows/ci.yml (needs a server)
 
 [tool.coverage.report]
 skip_empty = true
