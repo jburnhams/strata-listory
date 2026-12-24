@@ -7,7 +7,7 @@ name = "strata-listory"
 version = "0.1.0"
 description = "Catalogues and processes audiobooks: ingest, identification against Audible and Open Library, and a review web app"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 dependencies = [
     "fastapi",
     "uvicorn",
@@ -82,7 +82,7 @@ fail_under = 93
 
 [tool.ruff]
 line-length = 120
-target-version = "py311"
+target-version = "py313"
 extend-exclude = ["migrations", "web"]
 
 [tool.ruff.lint]
@@ -113,7 +113,7 @@ ignore = [
 
 [tool.pyright]
 include = ["src"]
-pythonVersion = "3.11"
+pythonVersion = "3.13"
 typeCheckingMode = "basic"
 # Ratchet: files listed here are checked strictly; the rest (typed in follow-up PRs) in basic mode. Add a file when it is fully annotated; never remove one.
 strict = ["src/app/__init__.py"]

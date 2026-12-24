@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the project environment from scratch (macOS or Linux, Python 3.11+).
+# Build the project environment from scratch (macOS or Linux, Python 3.13+).
 #   scripts/setup_env.sh
 # Needs uv (https://docs.astral.sh/uv/). Environment variables: VENV (default .venv), PYTHON (default 3.13)
 set -euo pipefail
