@@ -1,0 +1,125 @@
+# Other platforms and older Pythons. Nothing (a merge, a release) waits for this workflow, so it can queue as long as it
+# likes. A failure here is still a real failure to fix.
+name: Extended
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: extended-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  platform:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - windows-latest
+        - macos-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: astral-sh/setup-uv@v7
+      with:
+        python-version: '3.13'
+        enable-cache: true
+    - name: Install ffmpeg (and mp3gain where available) for the audio processing tests
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update && sudo apt-get install -y ffmpeg && (sudo apt-get install -y mp3gain || true)
+        else choco install ffmpeg -y --no-progress || true
+          # Windows: the Chocolatey feed has refused ffmpeg (2026-11-25: a 504, "installed 0/0 packages" and exit 0), so fall back to BtbN's static build
+          if ! command -v ffmpeg >/dev/null; then curl -fsSL --retry 4 -o "$RUNNER_TEMP/ffmpeg.zip" https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip && unzip -q "$RUNNER_TEMP/ffmpeg.zip" -d "$RUNNER_TEMP/ffmpeg" && b="$RUNNER_TEMP/ffmpeg/ffmpeg-master-latest-win64-gpl/bin" && cygpath -w "$b" >> "$GITHUB_PATH" && export PATH="$b:$PATH"; fi
+          choco install mp3gain -y --no-progress || true
+          # mp3gain too, or the gain tests skip and the Windows coverage falls under the floor: its command-line build from SourceForge
+          if ! command -v mp3gain >/dev/null; then
+            curl -fsSL --retry 4 -o "$RUNNER_TEMP/mp3gain.zip" https://downloads.sourceforge.net/project/mp3gain/mp3gain/1.5.2/mp3gain-dos-1_5_2.zip \
+              && unzip -q -o "$RUNNER_TEMP/mp3gain.zip" -d "$RUNNER_TEMP/mp3gain" \
+              && g=$(dirname "$(find "$RUNNER_TEMP/mp3gain" -iname mp3gain.exe | head -1)") && cygpath -w "$g" >> "$GITHUB_PATH" || true
+          fi
+        fi
+        ffmpeg -version | head -1
+      if: runner.os != 'macOS'
+    - name: Install and verify FFmpeg and ffprobe for real-audio integration tests
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update && sudo apt-get install -y ffmpeg
+        else choco install ffmpeg -y --no-progress || true
+          # Windows: the Chocolatey feed has refused ffmpeg (2026-11-25: a 504, "installed 0/0 packages" and exit 0), so fall back to BtbN's static build
+          if ! command -v ffmpeg >/dev/null; then curl -fsSL --retry 4 -o "$RUNNER_TEMP/ffmpeg.zip" https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip && unzip -q "$RUNNER_TEMP/ffmpeg.zip" -d "$RUNNER_TEMP/ffmpeg" && b="$RUNNER_TEMP/ffmpeg/ffmpeg-master-latest-win64-gpl/bin" && cygpath -w "$b" >> "$GITHUB_PATH" && export PATH="$b:$PATH"; fi
+        fi
+        ffmpeg -version
+        ffprobe -version
+      if: runner.os != 'macOS'
+    - name: Install and verify FFmpeg and ffprobe for real-audio integration tests
+      shell: bash
+      run: |
+        brew install ffmpeg
+        ffmpeg -version
+        ffprobe -version
+      if: runner.os == 'macOS'
+    - name: Install ffmpeg (and mp3gain where available) for the audio processing tests
+      shell: bash
+      run: |
+        brew install ffmpeg && (brew install mp3gain || true)
+        ffmpeg -version | head -1
+      if: runner.os == 'macOS'
+    - run: uv sync --locked
+    - run: uv run --no-sync pytest tests/unit -n auto
+    - if: ${{ !cancelled() }}
+      run: uv run --no-sync pytest tests/integration -n auto --durations=10
+  older-python:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: astral-sh/setup-uv@v7
+      with:
+        python-version: '3.13'
+        enable-cache: true
+    - name: Install ffmpeg (and mp3gain where available) for the audio processing tests
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update && sudo apt-get install -y ffmpeg && (sudo apt-get install -y mp3gain || true)
+        else choco install ffmpeg -y --no-progress || true
+          # Windows: the Chocolatey feed has refused ffmpeg (2026-11-25: a 504, "installed 0/0 packages" and exit 0), so fall back to BtbN's static build
+          if ! command -v ffmpeg >/dev/null; then curl -fsSL --retry 4 -o "$RUNNER_TEMP/ffmpeg.zip" https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip && unzip -q "$RUNNER_TEMP/ffmpeg.zip" -d "$RUNNER_TEMP/ffmpeg" && b="$RUNNER_TEMP/ffmpeg/ffmpeg-master-latest-win64-gpl/bin" && cygpath -w "$b" >> "$GITHUB_PATH" && export PATH="$b:$PATH"; fi
+          choco install mp3gain -y --no-progress || true
+          # mp3gain too, or the gain tests skip and the Windows coverage falls under the floor: its command-line build from SourceForge
+          if ! command -v mp3gain >/dev/null; then
+            curl -fsSL --retry 4 -o "$RUNNER_TEMP/mp3gain.zip" https://downloads.sourceforge.net/project/mp3gain/mp3gain/1.5.2/mp3gain-dos-1_5_2.zip \
+              && unzip -q -o "$RUNNER_TEMP/mp3gain.zip" -d "$RUNNER_TEMP/mp3gain" \
+              && g=$(dirname "$(find "$RUNNER_TEMP/mp3gain" -iname mp3gain.exe | head -1)") && cygpath -w "$g" >> "$GITHUB_PATH" || true
+          fi
+        fi
+        ffmpeg -version | head -1
+    - name: Install and verify FFmpeg and ffprobe for real-audio integration tests
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update && sudo apt-get install -y ffmpeg
+        else choco install ffmpeg -y --no-progress || true
+          # Windows: the Chocolatey feed has refused ffmpeg (2026-11-25: a 504, "installed 0/0 packages" and exit 0), so fall back to BtbN's static build
+          if ! command -v ffmpeg >/dev/null; then curl -fsSL --retry 4 -o "$RUNNER_TEMP/ffmpeg.zip" https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip && unzip -q "$RUNNER_TEMP/ffmpeg.zip" -d "$RUNNER_TEMP/ffmpeg" && b="$RUNNER_TEMP/ffmpeg/ffmpeg-master-latest-win64-gpl/bin" && cygpath -w "$b" >> "$GITHUB_PATH" && export PATH="$b:$PATH"; fi
+        fi
+        ffmpeg -version
+        ffprobe -version
+    - name: Python 3.11 dependencies
+      run: uv sync --locked --python 3.11
+    - name: Python 3.11 tests
+      run: |-
+        uv run --no-sync pytest tests/unit -n auto
+        uv run --no-sync pytest tests/integration -n auto --durations=10
+    - if: ${{ !cancelled() }}
+      name: Python 3.12 dependencies
+      run: uv sync --locked --python 3.12
+    - if: ${{ !cancelled() }}
+      name: Python 3.12 tests
+      run: |-
+        uv run --no-sync pytest tests/unit -n auto
+        uv run --no-sync pytest tests/integration -n auto --durations=10
