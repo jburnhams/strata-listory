@@ -55,6 +55,23 @@ def main():
         target = args.directory / f"{kind}.txt.gz"
         partial = target.with_suffix(target.suffix + ".part")
         url = f"https://archive.org/download/{identifier}/{name}"
+
+        def matches(path):
+            if path.stat().st_size != int(info["size"]):
+                return False
+            digest = hashlib.sha1()
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+                    digest.update(chunk)
+            return digest.hexdigest() == info["sha1"]
+
+        # archive.org replaces a snapshot's files now and then (a half-made dump published first): an earlier copy is fetched again
+        stale = target.exists() and not matches(target)
+        if stale:
+            print(f"{kind}: the file has changed since it was downloaded, fetching it again", flush=True)
+            target.unlink()
+        if partial.exists() and partial.stat().st_size > int(info["size"]):
+            partial.unlink()
         if not target.exists():
             print(f"{kind}: downloading {info['size']} bytes", flush=True)
             subprocess.run(
@@ -81,12 +98,9 @@ def main():
             candidate = partial
         else:
             candidate = target
-        digest = hashlib.sha1()
-        with candidate.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
-                digest.update(chunk)
-        if candidate.stat().st_size != int(info["size"]) or digest.hexdigest() != info["sha1"]:
-            raise ValueError(f"{kind}: size/checksum mismatch; retained for inspection")
+        if not matches(candidate):
+            candidate.unlink()  # a resumed download of a file since replaced would never match
+            raise ValueError(f"{kind}: size/checksum mismatch; removed, so the next run downloads it afresh")
         if candidate != target:
             candidate.replace(target)
         (args.directory / f"{kind}.download.json").write_text(

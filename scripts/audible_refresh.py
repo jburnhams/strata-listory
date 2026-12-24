@@ -18,16 +18,22 @@ from datetime import UTC, datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = [sys.executable, "-I"]
+sys.path.insert(0, HERE)
+import appenv
 
 
 def log(msg):
     print(f"{datetime.now(UTC).isoformat(timespec='seconds')} {msg}", flush=True)
 
 
-def run(args, parallel: int = 1) -> int:
+def run(args, parallel: int = 1, python: list[str] | None = None) -> int:
+    """Start `args[0]` of scripts/ (`python`: how, when it needs the app's libraries)."""
     procs = [
         subprocess.Popen(
-            PY + [os.path.join(HERE, args[0])] + args[1:] + (["--shard", f"{i}/{parallel}"] if parallel > 1 else [])
+            (python or PY)
+            + [os.path.join(HERE, args[0])]
+            + args[1:]
+            + (["--shard", f"{i}/{parallel}"] if parallel > 1 else [])
         )
         for i in range(parallel)
     ]
@@ -99,7 +105,7 @@ def main(argv=None) -> int:
         )
     if not a.skip_index:
         log("rebuilding the index")
-        failed |= run(["build_audible_index.py"]) != 0
+        failed |= run(["build_audible_index.py"], python=appenv.python()) != 0
     log(f"finished in {round((time.time() - t0) / 60)} min{', with failures' if failed else ''}")
     return 1 if failed else 0
 

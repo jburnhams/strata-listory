@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent / "data" / "openlibrary"
 NEED_FREE_GB = 120
 sys.path.insert(0, str(HERE))
+import appenv
 import fetch_openlibrary
 
 
@@ -60,9 +61,9 @@ def main(argv=None) -> int:
     log(f"downloading {latest} into {new.name}")
     subprocess.run(py + [str(HERE / "fetch_openlibrary.py"), latest, "--directory", str(new)], check=True)
     log("building identify.sqlite")
-    subprocess.run(py + [str(HERE / "build_ol_identify.py"), "--dumps", str(new)], check=True)
+    subprocess.run(appenv.python() + [str(HERE / "build_ol_identify.py"), "--dumps", str(new)], check=True)
     log("building detail.sqlite")
-    subprocess.run(py + [str(HERE / "build_ol_detail.py"), "--dumps", str(new)], check=True)
+    subprocess.run(appenv.python() + [str(HERE / "build_ol_detail.py"), "--dumps", str(new)], check=True)
     old = ROOT / f"dumps-old-{have or 'none'}"
     if dumps.exists():
         dumps.rename(old)
