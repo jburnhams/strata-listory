@@ -32,6 +32,9 @@ export function useMarks(): Marking {
   return { marks: load.status === 'ready' ? load.data : [], load, mark }
 }
 
+/** Lists for ticking or choosing drop a book once it is turned down; History is where to take that back. */
+export const wanted = (marks: TasteMark[]) => (b: RecBook) => !marks.some(m => m.mark === 'not_interested' && same(m, bookTarget(b)))
+
 export function Toggle({ target, name, label, marks, load, mark }: { target: TasteTarget; name: TasteMarkName; label: string } & Marking) {
   const on = marks.some(m => m.mark === name && same(m, target))
   return <Button size="sm" variant={on ? 'default' : 'outline'} disabled={load.status !== 'ready'} aria-pressed={on} aria-label={`${label}: ${target.title || target.author}`} onClick={() => mark(target, name, !on)}>{label}</Button>

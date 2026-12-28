@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { Button, Checkbox, DataView, EmptyState, Field, Input, PageHeader, Status, Tabs, format, useLoad } from 'strata-react'
 import { recommendApi, type RecBook } from '../api'
-import { BookCard, LABEL, Toggle, authorTarget, bookTarget, same, skeleton, useMarks, type Marking } from './taste'
+import { BookCard, LABEL, Toggle, authorTarget, bookTarget, same, skeleton, useMarks, wanted, type Marking } from './taste'
 import { Card } from './ui'
 
 function Probably({ marking }: { marking: Marking }) {
@@ -20,7 +20,7 @@ function Probably({ marking }: { marking: Marking }) {
 function TickList({ books, marking, showAuthor = false }: { books: RecBook[]; marking: Marking; showAuthor?: boolean }) {
   return (
     <ul className="space-y-1">
-      {books.map(b => {
+      {books.filter(wanted(marking.marks)).map(b => {
         const t = bookTarget(b)
         const verdict = marking.marks.find(m => m.mark !== 'favourite' && same(m, t))?.mark
         return (
@@ -29,6 +29,7 @@ function TickList({ books, marking, showAuthor = false }: { books: RecBook[]; ma
             <span className="flex gap-1">
               <Toggle target={t} name="like" label="Like" {...marking} />
               <Toggle target={t} name="dislike" label="Dislike" {...marking} />
+              <Toggle target={t} name="not_interested" label="Not interested" {...marking} />
             </span>
           </li>
         )
@@ -88,7 +89,7 @@ function Shelf({ marking }: { marking: Marking }) {
   const load = useLoad({ queryKey: ['taste', 'shelf'], queryFn: recommendApi.shelf })
   return (
     <DataView state={load} isEmpty={d => d.books.length === 0} skeleton={skeleton} empty={<EmptyState title="Every book on your shelf is marked">Find more on the Find tab.</EmptyState>}>
-      {d => <div className="space-y-2"><p className="type-caption text-muted-foreground">{format.count(d.total, 'book')} in your library with no rating. Reload the page for more.</p>{d.books.map(b => <BookCard key={b.id} book={b} marking={marking} />)}</div>}
+      {d => <div className="space-y-2"><p className="type-caption text-muted-foreground">{format.count(d.total, 'book')} in your library with no rating. Reload the page for more.</p>{d.books.filter(wanted(marking.marks)).map(b => <BookCard key={b.id} book={b} marking={marking} />)}</div>}
     </DataView>
   )
 }

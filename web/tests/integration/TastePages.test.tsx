@@ -159,3 +159,13 @@ it('moves a book from Discover to the list to get', async () => {
   await user.click(add)
   expect(await screen.findByText('Nothing to suggest yet')).toBeInTheDocument()
 })
+
+it('takes a book turned down off the list to tick', async () => {
+  const posted = serve()
+  const { user } = setup(<TickOffPage />)
+  const no = await screen.findByRole('button', { name: 'Not interested: Salt Roads' })
+  await waitFor(() => expect(no).toBeEnabled())
+  await user.click(no)
+  await waitFor(() => expect(screen.queryByRole('checkbox', { name: /Salt Roads/ })).not.toBeInTheDocument())
+  expect(posted).toEqual([expect.objectContaining({ mark: 'not_interested', on: true })])
+})

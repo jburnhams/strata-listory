@@ -16,8 +16,16 @@ from typing import Any
 
 from app.identify.textkeys import fold, title_key, title_main
 
-# how much each mark says, as a seed; not_interested only hides the book
-MARK_WEIGHT = {"favourite": 1.5, "like": 1.0, "want": 0.4, "read": 0.3, "okay": 0.2, "dislike": -1.0}
+# how much each mark says, as a seed; not_interested mostly hides the book, and counts a little against its like
+MARK_WEIGHT = {
+    "favourite": 1.5,
+    "like": 1.0,
+    "want": 0.4,
+    "read": 0.3,
+    "okay": 0.2,
+    "dislike": -1.0,
+    "not_interested": -0.15,
+}
 ROUTE_WEIGHT = {"also": 1.0, "audible": 0.8, "alike": 0.4}
 # "readers of that author like this one" names the famous neighbours: most of what has been read, little of what is new
 AUTHOR_WEIGHT = dict(obvious=0.6, explore=0.15)
