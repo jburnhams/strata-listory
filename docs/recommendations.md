@@ -1,12 +1,12 @@
 # Listening history and recommendations
 
-Two screens:
+Three screens:
 
 - **Tick off**: what you have probably read. Widely read books near your marks, then what you have not ticked by your authors, search (star an author, open their list, tick), your shelf, and the history.
 - **Discover**: something new. Only authors you have not marked or own, one book each, popularity held against a book and no theme taking the page over.
 - **To get**: books tapped "To get" (they leave Discover and drop off again once the library holds them), and what your known authors wrote that you do not own.
 
-Marks are favourite, read, like, okay, dislike, want to read and not interested.
+Marks are favourite, read, like, okay, dislike, to get and not interested.
 
 ## Parts
 

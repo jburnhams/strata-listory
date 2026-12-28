@@ -23,6 +23,7 @@ function serve() {
       return HttpResponse.json(marks)
     }),
     http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: [suggested], seeds: 1 })),
+    http.get('/api/recommend/to-get/authors', () => HttpResponse.json([{ author_key: 'mara quill', name: 'Mara Quill', books: [book] }])),
     http.get('/api/recommend/to-get', () => HttpResponse.json(marks.some(m => m.mark === 'want') ? [book] : [])),
     http.get('/api/recommend/shelf', () => HttpResponse.json({ books: [book], total: 1 })),
     http.get('/api/recommend/author', () => HttpResponse.json([book])),
@@ -140,4 +141,21 @@ it('adds a known author\'s book to the list to get, and takes it off again', asy
   await user.click(screen.getByRole('button', { name: 'To get: Salt Roads' }))
   expect(await screen.findByText('Nothing on the list')).toBeInTheDocument()
   expect(posted).toHaveLength(2)
+})
+
+it('moves a book from Discover to the list to get', async () => {
+  serve()
+  let wanted = false
+  server.use(
+    http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: wanted ? [] : [suggested], seeds: 1 })),
+    http.post('/api/recommend/marks', async ({ request }) => {
+      wanted = true
+      return HttpResponse.json([{ ...(await request.json() as object), id: 1 }])
+    }),
+  )
+  const { user } = setup(<DiscoverPage />)
+  const add = await screen.findByRole('button', { name: 'To get: Salt Roads' })
+  await waitFor(() => expect(add).toBeEnabled())
+  await user.click(add)
+  expect(await screen.findByText('Nothing to suggest yet')).toBeInTheDocument()
 })

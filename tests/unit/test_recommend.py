@@ -6,11 +6,14 @@ import json
 import sqlite3
 import tarfile
 import zipfile
+from types import SimpleNamespace
+from typing import cast
 
 import numpy as np
 import pytest
+from sqlalchemy.orm import Session
 
-from app.recommend import audiblesims, build, catalogue, rank, sources
+from app.recommend import api, audiblesims, build, catalogue, rank, sources
 
 # (asin, title, author, series, position)
 BOOKS = [
@@ -313,3 +316,24 @@ def test_an_unfinished_index_from_other_inputs_is_started_again(tmp_path):
 
 def test_no_reader_of_any_known_book_is_an_empty_matrix():
     assert build.liked_matrix([], 3).shape == (0, 3)
+
+
+def test_the_list_to_get_drops_what_the_library_holds_and_the_authors_list_includes_shelf_authors(recs, monkeypatch):
+    def mark(title, author, name):
+        return SimpleNamespace(subject="book", title_key=title, author_key=author, mark=name, author="")
+
+    rows = [mark("glass orchard", "ines varga", "want"), mark("iron lake", "tomas reed", "want")]
+    monkeypatch.setattr(api, "index", lambda: rank.connect(recs.execute("pragma database_list").fetchone()[2]))
+    monkeypatch.setattr(api.marks, "active", lambda s: rows)
+    monkeypatch.setattr(api.marks, "shelf", lambda s: [(("iron lake", "tomas reed"), "Iron Lake", "Tomas Reed")])
+    s = cast(Session, None)
+    assert [b["title"] for b in api.to_get(s)] == ["Glass Orchard"]
+    rows.append(mark("glass harvest", "ines varga", "dislike"))
+    assert api.to_get_by_authors(s=s) == []  # Ines Varga is disliked and unstarred, Tomas Reed's one book is owned
+    monkeypatch.setattr(api.marks, "shelf", lambda s: [(("salt roads", "mara quill"), "Salt Roads", "Mara Quill")])
+    rows[:] = [mark("iron lake", "tomas reed", "want")]
+    assert api.to_get_by_authors(s=s) == []
+    monkeypatch.setattr(
+        api.marks, "shelf", lambda s: [(("glass orchard", "ines varga"), "Glass Orchard", "Ines Varga")]
+    )
+    assert [b["title"] for a in api.to_get_by_authors(s=s) for b in a["books"]] == ["Glass Harvest"]

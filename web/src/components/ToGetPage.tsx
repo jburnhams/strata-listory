@@ -1,5 +1,6 @@
 // The one question: "What should I get next?" The finding: how many books are on the list.
 // The list is filled from Discover (and anywhere a book is marked "To get"); the second tab offers what known authors wrote that is not owned.
+import { keepPreviousData } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { Card as Panel } from './ui'
 import { DataView, EmptyState, PageHeader, Tabs, format, useLoad } from 'strata-react'
@@ -9,7 +10,7 @@ import { BookCard, Toggle, bookTarget, skeleton, storeLink, useMarks, type Marki
 function Mine({ marking }: { marking: Marking }) {
   // the marks are part of the key: taking a book off the list, or marking it read, drops it here
   const listed = marking.marks.filter(m => m.mark === 'want').map(m => `${m.title_key}:${m.author_key}`).sort().join('|')
-  const load = useLoad({ queryKey: ['taste', 'to-get', listed], queryFn: recommendApi.toGet })
+  const load = useLoad({ queryKey: ['taste', 'to-get', listed], queryFn: recommendApi.toGet, staleTime: 0, placeholderData: keepPreviousData })
   return (
     <DataView state={load} isEmpty={d => !d.length} skeleton={skeleton}
       empty={<EmptyState title="Nothing on the list">Tap "To get" on a book in <Link className="underline" to="/discover">Discover</Link>.</EmptyState>}>
@@ -20,7 +21,7 @@ function Mine({ marking }: { marking: Marking }) {
 
 function ByAuthors({ marking }: { marking: Marking }) {
   // fetched when the tab opens and left alone while tapping, so rows do not jump away under the pointer
-  const load = useLoad({ queryKey: ['taste', 'unowned'], queryFn: recommendApi.missed, staleTime: 0, gcTime: 0 })
+  const load = useLoad({ queryKey: ['taste', 'unowned'], queryFn: recommendApi.unowned, staleTime: 0, gcTime: 0 })
   return (
     <DataView state={load} isEmpty={d => !d.length} skeleton={skeleton} empty={<EmptyState title="Nothing to add">Star an author on <Link className="underline" to="/tick-off">Tick off</Link>.</EmptyState>}>
       {d => <div className="space-y-3">{d.map(a => (
