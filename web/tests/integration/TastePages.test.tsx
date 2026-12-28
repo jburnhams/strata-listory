@@ -79,3 +79,38 @@ it('lists what is missed by the authors already known', async () => {
   setup(<TickOffPage />, { route: '/tick-off?tab=missed' })
   expect(await screen.findByText('1 book not ticked')).toBeInTheDocument()
 })
+
+it('unticks a book, and takes a like and a dislike from the list', async () => {
+  const posted = serve()
+  const { user } = setup(<TickOffPage />, { route: '/tick-off?tab=missed' })
+  const tick = await screen.findByRole('checkbox', { name: 'Salt Roads (Tides #2)' })
+  await user.click(tick)
+  await waitFor(() => expect(tick).toBeChecked())
+  await user.click(tick)
+  await waitFor(() => expect(tick).not.toBeChecked())
+  await user.click(screen.getByRole('button', { name: 'Dislike: Salt Roads' }))
+  await waitFor(() => expect(tick).toBeChecked())
+  expect(posted).toHaveLength(3)
+})
+
+it('says what to do when there is nothing yet', async () => {
+  serve()
+  server.use(
+    http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: [], seeds: 0 })),
+    http.post('/api/recommend/marks', () => HttpResponse.json({ detail: 'the database is away' }, { status: 503 })),
+  )
+  const { user } = setup(<DiscoverPage />)
+  expect(await screen.findByText('Nothing to suggest yet')).toBeInTheDocument()
+  setup(<TickOffPage />, { route: '/tick-off?tab=shelf' })
+  await user.click(await screen.findByRole('button', { name: 'Like: Salt Roads' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Like: Salt Roads' })).toHaveAttribute('aria-pressed', 'false'))
+})
+
+it('lists books with no series, rating or theme plainly', async () => {
+  serve()
+  const bare = { ...suggested, series: '', series_pos: '', rating: 0, theme: '', start_with: '', because: [{ seed: 'Lune', routes: ['other'] }], region: 'us' }
+  server.use(http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: [bare], seeds: 2 })))
+  setup(<DiscoverPage />)
+  expect(await screen.findByRole('heading', { name: 'Other' })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Salt Roads' })).toHaveAttribute('href', 'https://www.audible.com/pd/B0AAAAAAA1')
+})
