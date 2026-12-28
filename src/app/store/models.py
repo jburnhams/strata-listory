@@ -456,7 +456,7 @@ class EnrichmentResult(Base):
 
 
 TASTE_SUBJECTS = ("book", "author")
-TASTE_MARKS = ("favourite", "like", "okay", "dislike", "not_interested", "want")
+TASTE_MARKS = ("favourite", "read", "like", "okay", "dislike", "not_interested", "want")
 
 
 class TasteMark(Base):

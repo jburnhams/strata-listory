@@ -1,6 +1,6 @@
 # Listening history and recommendations
 
-Mark books and authors on the **For you** page (favourite, like, okay, dislike, want to read, not interested); suggestions come from those marks. By default they leave out every author you have marked or own, because the point is to find writers you do not know.
+Star authors and tick off books you have read on the **For you** page (**Find and tick off**); **Missed** lists what you have not ticked by those authors. Books and authors can also be marked (favourite, like, okay, dislike, want to read, not interested); suggestions come from those marks. By default they leave out every author you have marked or own, because the point is to find writers you do not know.
 
 ## Parts
 

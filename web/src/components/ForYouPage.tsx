@@ -6,8 +6,8 @@ import { Button, Checkbox, DataView, EmptyState, Field, Input, PageHeader, Skele
 import { recommendApi, type RecBook, type Suggested, type TasteMark, type TasteMarkName, type TasteTarget } from '../api'
 import { Card } from './ui'
 
-const VERDICTS: [TasteMarkName, string][] = [['like', 'Like'], ['okay', 'Okay'], ['dislike', 'Dislike'], ['want', 'Want to read'], ['not_interested', 'Not interested']]
-const LABEL: Record<TasteMarkName, string> = { favourite: 'Favourite', like: 'Liked', okay: 'Okay', dislike: 'Disliked', want: 'Want to read', not_interested: 'Not interested' }
+const VERDICTS: [TasteMarkName, string][] = [['read', 'Read'], ['like', 'Like'], ['okay', 'Okay'], ['dislike', 'Dislike'], ['want', 'Want to read'], ['not_interested', 'Not interested']]
+const LABEL: Record<TasteMarkName, string> = { favourite: 'Favourite', read: 'Read', like: 'Liked', okay: 'Okay', dislike: 'Disliked', want: 'Want to read', not_interested: 'Not interested' }
 const ROUTE: Record<string, string> = { also: 'readers who liked it liked this', audible: 'Audible listeners also chose this', alike: 'similar description', author: 'readers of that author like this one' }
 
 export const bookTarget = (b: RecBook): TasteTarget => ({ subject: 'book', title_key: b.title_key, author_key: b.author_key, title: b.title, author: b.authors[0] ?? '', asin: b.asin })
@@ -68,7 +68,7 @@ function Suggestions({ marking }: { marking: Marking }) {
       <Checkbox label="Only authors I don't already know" checked={newAuthors} onCheckedChange={setNewAuthors} />
       <Checkbox label="Group by theme" checked={grouped} onCheckedChange={setGrouped} />
       <DataView state={load} isEmpty={d => d.books.length === 0} skeleton={skeleton}
-        empty={<EmptyState title="Nothing to suggest yet">Like or favourite a few books or authors, on the Rate my shelf or Find tabs.</EmptyState>}>
+        empty={<EmptyState title="Nothing to suggest yet">Star a few authors or tick off books on the Find tab, or rate your shelf.</EmptyState>}>
         {d => grouped
           ? <div className="space-y-4">{byTheme(d.books).map(([theme, books]) => <section key={theme} className="space-y-2"><h2 className="type-title">{theme}</h2>{books.map(b => <BookCard key={b.id} book={b} marking={marking} />)}</section>)}</div>
           : <div className="space-y-2">{d.books.map(b => <BookCard key={b.id} book={b} marking={marking} />)}</div>}
@@ -80,8 +80,59 @@ function Suggestions({ marking }: { marking: Marking }) {
 function Shelf({ marking }: { marking: Marking }) {
   const load = useLoad({ queryKey: ['taste', 'shelf'], queryFn: recommendApi.shelf })
   return (
-    <DataView state={load} isEmpty={d => d.books.length === 0} skeleton={skeleton} empty={<EmptyState title="Every book on your shelf is marked">Find more on the Find tab.</EmptyState>}>
+    <DataView state={load} isEmpty={d => d.books.length === 0} skeleton={skeleton} empty={<EmptyState title="Every book on your shelf is marked">Find more on the Find and tick off tab.</EmptyState>}>
       {d => <div className="space-y-2"><p className="type-caption text-muted-foreground">{format.count(d.total, 'book')} in your library with no rating. Reload the page for more.</p>{d.books.map(b => <BookCard key={b.id} book={b} marking={marking} />)}</div>}
+    </DataView>
+  )
+}
+
+/** One line a book, for ticking through a list quickly: a tick is "read", the rest only when there is something to say. */
+function TickList({ books, marking }: { books: RecBook[]; marking: Marking }) {
+  return (
+    <ul className="space-y-1">
+      {books.map(b => {
+        const t = bookTarget(b)
+        const verdict = marking.marks.find(m => m.mark !== 'favourite' && same(m, t))?.mark
+        return (
+          <li key={b.id} className="flex flex-wrap items-center gap-2">
+            <Checkbox label={`${b.title}${b.series && b.series_pos ? ` (${b.series} #${b.series_pos})` : ''}`} checked={verdict !== undefined && verdict !== 'want' && verdict !== 'not_interested'} onCheckedChange={on => marking.mark(t, on ? 'read' : verdict ?? 'read', on)} />
+            <span className="flex gap-1">
+              <Toggle target={t} name="like" label="Like" {...marking} />
+              <Toggle target={t} name="dislike" label="Dislike" {...marking} />
+            </span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function AuthorBooks({ authorKey, marking }: { authorKey: string; marking: Marking }) {
+  const load = useLoad({ queryKey: ['taste', 'author', authorKey], queryFn: () => recommendApi.author(authorKey) })
+  return <DataView state={load} isEmpty={d => !d.length} skeleton={skeleton} empty={<EmptyState title="No books found" />}>{d => <TickList books={d} marking={marking} />}</DataView>
+}
+
+/** An author found by search: star them, or open their books and tick off what has been read. */
+function AuthorRow({ authorKey, name, marking }: { authorKey: string; name: string; marking: Marking }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <Card>
+      <div className="flex flex-wrap items-center gap-2">
+        <span>{name}</span>
+        <Toggle target={authorTarget(authorKey, name)} name="favourite" label="Favourite author" {...marking} />
+        <Button size="sm" variant="ghost" aria-expanded={open} aria-label={`Tick off books by ${name}`} onClick={() => setOpen(!open)}>Tick off books</Button>
+      </div>
+      {open && <div className="mt-2"><AuthorBooks authorKey={authorKey} marking={marking} /></div>}
+    </Card>
+  )
+}
+
+function Missed({ marking }: { marking: Marking }) {
+  // fetched when the tab opens and left alone while ticking, so rows do not jump away under the pointer
+  const load = useLoad({ queryKey: ['taste', 'missed'], queryFn: recommendApi.missed, staleTime: 0, gcTime: 0 })
+  return (
+    <DataView state={load} isEmpty={d => !d.length} skeleton={skeleton} empty={<EmptyState title="Nothing missed">Star an author or tick a book on the Find tab.</EmptyState>}>
+      {d => <div className="space-y-3">{d.map(a => <Card key={a.author_key}><h2>{a.name} <span className="type-caption text-muted-foreground">{format.count(a.total, 'book')} not ticked</span></h2><TickList books={a.books} marking={marking} /></Card>)}</div>}
     </DataView>
   )
 }
@@ -95,7 +146,7 @@ function Find({ marking }: { marking: Marking }) {
       <Field label="Find a book or author" hint="Any English audiobook on Audible, not only what you own"><Input type="search" value={typed} onChange={e => setTyped(e.target.value)} placeholder="e.g. john grisham" /></Field>
       {q && <DataView state={load} isEmpty={d => !d.books.length && !d.authors.length} skeleton={skeleton} empty={<EmptyState title="Nothing found">Try fewer words.</EmptyState>}>
         {d => <div className="space-y-2">
-          {d.authors.map(a => <Card key={a.author_key}><div className="flex flex-wrap items-center gap-2"><span>{a.name}</span><Toggle target={authorTarget(a.author_key, a.name)} name="favourite" label="Favourite author" {...marking} /></div></Card>)}
+          {d.authors.map(a => <AuthorRow key={a.author_key} authorKey={a.author_key} name={a.name} marking={marking} />)}
           {d.books.map(b => <BookCard key={b.id} book={b} marking={marking} />)}
         </div>}
       </DataView>}
@@ -118,8 +169,8 @@ export default function ForYouPage() {
   return (
     <div className="space-y-5">
       <PageHeader title="For you" scope="What to listen to next" finding={liked ? { text: `Suggestions start from ${format.count(liked, 'favourite or liked entry', 'favourites and liked books')}` } : undefined} />
-      <Tabs param="tab" label="View" items={[{ value: '', label: 'Suggestions' }, { value: 'shelf', label: 'Rate my shelf' }, { value: 'find', label: 'Find' }, { value: 'history', label: 'History' }]}>
-        {tab => tab === 'shelf' ? <Shelf marking={marking} /> : tab === 'find' ? <Find marking={marking} /> : tab === 'history' ? <History marking={marking} /> : <Suggestions marking={marking} />}
+      <Tabs param="tab" label="View" items={[{ value: '', label: 'Suggestions' }, { value: 'find', label: 'Find and tick off' }, { value: 'missed', label: 'Missed' }, { value: 'shelf', label: 'Rate my shelf' }, { value: 'history', label: 'History' }]}>
+        {tab => tab === 'shelf' ? <Shelf marking={marking} /> : tab === 'find' ? <Find marking={marking} /> : tab === 'missed' ? <Missed marking={marking} /> : tab === 'history' ? <History marking={marking} /> : <Suggestions marking={marking} />}
       </Tabs>
     </div>
   )

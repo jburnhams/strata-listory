@@ -39,7 +39,7 @@ class MarkIn(BaseModel):
     subject: Literal["book", "author"]
     title_key: str = ""
     author_key: str
-    mark: Literal["favourite", "like", "okay", "dislike", "not_interested", "want"]
+    mark: Literal["favourite", "read", "like", "okay", "dislike", "not_interested", "want"]
     on: bool = True
     title: str = ""
     author: str = ""
@@ -79,7 +79,7 @@ def post_mark(body: MarkIn, s: Session = Depends(get_session)) -> list[dict]:
     if not body.author_key or (body.subject == "book") != bool(body.title_key):
         raise HTTPException(400, "a book needs its title and author keys, an author only the author key")
     marks.set_mark(s, **body.model_dump())
-    if body.on and body.asin and body.mark in ("favourite", "like", "want"):
+    if body.on and body.asin and body.mark in ("favourite", "read", "like", "want"):
         db = index()
         row = db.execute("select region from book where asin = ?", (body.asin,)).fetchone()
         db.close()
@@ -126,6 +126,37 @@ def shelf_to_rate(limit: int = 40, s: Session = Depends(get_session)) -> dict:
     out = [rank.card(db, i) for i in waiting[: min(max(limit, 1), 200)]]
     db.close()
     return dict(books=out, total=len(waiting))
+
+
+@router.get("/author")
+def author_books(author_key: str) -> list[dict]:
+    db = index()
+    books = rank.by_author(db, author_key)
+    db.close()
+    return books
+
+
+@router.get("/missed")
+def missed(per_author: int = 8, s: Session = Depends(get_session)) -> list[dict]:
+    """For each starred author, and each with a book ticked or liked: what of theirs is neither marked nor on the shelf."""
+    db = index()
+    rows = marks.active(s)
+    have = {(m.title_key, m.author_key) for m in rows if m.subject == "book"} | {key for key, _, _ in marks.shelf(s)}
+    wanted: dict[str, str] = {}
+    for m in sorted(rows, key=lambda m: m.subject != "author"):  # starred authors first
+        if (m.subject == "author" and m.mark == "favourite") or (
+            m.subject == "book" and m.mark in ("favourite", "like", "read", "okay")
+        ):
+            wanted.setdefault(m.author_key, m.author)
+    out = []
+    for key, name in wanted.items():
+        books = [b for b in rank.by_author(db, key) if (b["title_key"], b["author_key"]) not in have]
+        if books:
+            # the most widely read stay, shown in series order
+            keep = {b["id"] for b in sorted(books, key=lambda b: -b["ratings"])[: min(max(per_author, 1), 100)]}
+            out.append(dict(author_key=key, name=name, total=len(books), books=[b for b in books if b["id"] in keep]))
+    db.close()
+    return out
 
 
 @router.get("/search")

@@ -21,6 +21,8 @@ function serve() {
     }),
     http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: [suggested], seeds: 1 })),
     http.get('/api/recommend/shelf', () => HttpResponse.json({ books: [book], total: 1 })),
+    http.get('/api/recommend/author', () => HttpResponse.json([book])),
+    http.get('/api/recommend/missed', () => HttpResponse.json([{ author_key: 'mara quill', name: 'Mara Quill', total: 1, books: [book] }])),
     http.get('/api/recommend/search', () => HttpResponse.json({ books: [], authors: [{ author_key: 'mara quill', name: 'Mara Quill' }] })),
   )
   return posted
@@ -53,4 +55,20 @@ it('offers the shelf for rating', async () => {
   serve()
   setup(<ForYouPage />, { route: '/for-you?tab=shelf' })
   expect(await screen.findByText(/1 book in your library with no rating/)).toBeInTheDocument()
+})
+
+it('stars an author and ticks off their books in a few clicks', async () => {
+  const posted = serve()
+  const { user } = setup(<ForYouPage />, { route: '/for-you?tab=find' })
+  await user.type(await screen.findByLabelText('Find a book or author'), 'quill')
+  await user.click(await screen.findByRole('button', { name: 'Tick off books by Mara Quill' }))
+  await user.click(await screen.findByRole('checkbox', { name: 'Salt Roads (Tides #2)' }))
+  await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Salt Roads (Tides #2)' })).toBeChecked())
+  expect(posted).toEqual([expect.objectContaining({ mark: 'read', on: true })])
+})
+
+it('lists what is missed by the authors already known', async () => {
+  serve()
+  setup(<ForYouPage />, { route: '/for-you?tab=missed' })
+  expect(await screen.findByText('1 book not ticked')).toBeInTheDocument()
 })

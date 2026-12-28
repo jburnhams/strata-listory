@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 # how much each mark says, as a seed; not_interested only hides the book
-MARK_WEIGHT = {"favourite": 1.5, "like": 1.0, "want": 0.4, "okay": 0.2, "dislike": -1.0}
+MARK_WEIGHT = {"favourite": 1.5, "like": 1.0, "want": 0.4, "read": 0.3, "okay": 0.2, "dislike": -1.0}
 ROUTE_WEIGHT = {"also": 1.0, "audible": 0.7, "alike": 0.4, "author": 0.6}
 ALIKE_FLOOR = 0.55  # cosine below this is what any two English blurbs share
 PRIOR_RATING, PRIOR_COUNT = 4.3, 50
@@ -168,6 +168,27 @@ def series_start(db: sqlite3.Connection, book: Mapping[str, Any]) -> str:
         (book["author_key"], book["series"]),
     ).fetchone()
     return row[0] if row else ""
+
+
+def by_author(db: sqlite3.Connection, author_key: str, limit: int = 200) -> list[dict[str, Any]]:
+    """An author's books for ticking off: each series together and in order, series and single books ranked by how widely read."""
+    rows = db.execute(
+        "select id, series, series_pos, likers + ratings weight from book where author_key = ? order by weight desc limit ?",
+        (author_key, limit),
+    ).fetchall()
+    top: dict[str, int] = {}
+    for r in rows:
+        if r["series"]:
+            top[r["series"]] = max(top.get(r["series"], 0), r["weight"])
+
+    def order(r: sqlite3.Row) -> tuple[int, str, float]:
+        try:
+            pos = float(str(r["series_pos"]).split("-")[0])
+        except ValueError:
+            pos = float("inf")
+        return -top.get(r["series"], r["weight"]), r["series"] or "", pos
+
+    return [card(db, r["id"]) for r in sorted(rows, key=order)]
 
 
 def search(db: sqlite3.Connection, q: str, limit: int = 20) -> dict[str, list[dict[str, Any]]]:

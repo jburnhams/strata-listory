@@ -31,7 +31,7 @@ def upgrade() -> None:
         sa.Column("removed_at", sa.DateTime(), nullable=True),
         sa.CheckConstraint("subject in ('book', 'author')", name=op.f("ck_taste_mark_taste_mark_subject")),
         sa.CheckConstraint(
-            "mark in ('favourite', 'like', 'okay', 'dislike', 'not_interested', 'want')",
+            "mark in ('favourite', 'read', 'like', 'okay', 'dislike', 'not_interested', 'want')",
             name=op.f("ck_taste_mark_taste_mark_mark"),
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_taste_mark")),

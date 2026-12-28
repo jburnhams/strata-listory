@@ -227,3 +227,8 @@ def test_a_book_is_found_by_its_title_before_the_subtitle():
         )
     )
     assert cat.match("Salt Roads: A Novel", "Quill, Mara") == 0 and cat.match("Other", "Mara Quill") is None
+
+
+def test_an_authors_books_are_listed_series_in_order(recs):
+    assert [b["title"] for b in rank.by_author(recs, "ines varga")] == ["Glass Orchard", "Glass Harvest"]
+    assert rank.by_author(recs, "nobody") == []
