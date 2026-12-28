@@ -146,6 +146,9 @@ def create_app():
         from app.enrichment.api import router as enrichment_router
 
         app.include_router(enrichment_router)
+        from app.recommend.api import router as recommend_router
+
+        app.include_router(recommend_router)
     except ImportError:
         pass
 

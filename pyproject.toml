@@ -30,6 +30,7 @@ dev = [
     "pytest-xdist",
     "diff-cover",
     "numpy>=2.1,<3",            # array operations in offline model tests; estimators are faked
+    "scipy>=1.14,<2",           # the sparse matrices of the recommendation build
 ]
 # The Postgres layer (src/app/store): the catalogue lives in the shared database. A server installs it with `uv sync --no-dev --group db`; the tests need it too (default-groups).
 db = [
@@ -41,8 +42,10 @@ audio = [
     "numpy>=2.1,<3",
     "scipy>=1.14,<2",
 ]
-# Offline matching experiments; not application/server dependencies.
+# Offline matching experiments and the recommendation build; not application/server dependencies.
 model = [
+    "numpy>=2.1,<3",
+    "scipy>=1.14,<2",
     "scikit-learn>=1.7,<2",
     "xgboost-cpu>=3,<4; (sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')",
     "xgboost>=3,<4; (sys_platform != 'linux' and sys_platform != 'win32') or (platform_machine != 'x86_64' and platform_machine != 'AMD64')",
@@ -73,7 +76,7 @@ markers = [
 [tool.coverage.run]
 source = ["src/app"]
 branch = true
-omit = ["*/__main__.py", "src/app/store/*", "src/app/pipeline_steps.py", "src/app/linkage/apply.py", "src/app/linkage/files.py", "src/app/linkage/api.py", "src/app/linkage/service.py", "src/app/covers/run.py", "src/app/covers/api.py"]     # the Postgres layer is covered by .github/workflows/ci.yml (needs a server)
+omit = ["*/__main__.py", "src/app/store/*", "src/app/pipeline_steps.py", "src/app/linkage/apply.py", "src/app/linkage/files.py", "src/app/linkage/api.py", "src/app/linkage/service.py", "src/app/recommend/api.py", "src/app/recommend/marks.py", "src/app/covers/run.py", "src/app/covers/api.py"]     # the Postgres layer is covered by .github/workflows/ci.yml (needs a server)
 
 [tool.coverage.report]
 skip_empty = true

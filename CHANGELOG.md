@@ -2,6 +2,11 @@
 
 Newest first, grouped by day. One entry per change, in the same commit or PR as the change.
 
+## 2026-12-28: listening history and recommendations
+
+- New **For you** page: favourite books and authors, rate books (like, okay, dislike, want to read, not interested), rate what is on the shelf, search all of Audible. Marks are `listory.taste_mark` (migration `a7c0de77a007`).
+- Suggestions from what other readers liked (UCSD Goodreads, Amazon Reviews 2023, goodbooks-10k, Book-Crossing, LibraryThing), Audible's similar-titles list, description embeddings and authors read together; authors you already know are left out by default; books carry a theme from clustering. `scripts/fetch_ratings.py`, `scripts/build_recommendations.py`, `docs/recommendations.md`.
+
 ## 2026-12-28: strata-python 1.9.1, strata-react 3.24.0 and more of the shared code
 
 - `pyproject.toml`, `uv.lock`: `strata-python>=1.9.1,<2` (was 0.2.29) and every other dependency at its newest release, among them ty 1.5, httpx 0.29, scikit-learn 1.10 and xgboost 3.5 (`ty.rules` follows two renamed rules). `web/`: `strata-react ^3.24.0` (was 2.7.4) and the minor updates.

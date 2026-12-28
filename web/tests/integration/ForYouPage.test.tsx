@@ -1,0 +1,56 @@
+import { expect, it } from 'vitest'
+import { http, HttpResponse } from 'msw'
+import ForYouPage from '../../src/components/ForYouPage'
+import type { TasteMark } from '../../src/api'
+import { setup, screen, waitFor } from '../utils/render'
+import { server } from '../utils/server'
+
+const book = { id: 1, asin: 'B0AAAAAAA1', region: 'uk', title: 'Salt Roads', title_key: 'salt roads', author_key: 'mara quill', authors: ['Mara Quill'], series: 'Tides', series_pos: '2', rating: 4.5, ratings: 900, theme: 'Crime' }
+const suggested = { ...book, score: 1.2, start_with: 'Glass Orchard', because: [{ seed: 'The Orchard', routes: ['also', 'alike'] }] }
+
+function serve() {
+  let marks: TasteMark[] = []
+  const posted: unknown[] = []
+  server.use(
+    http.get('/api/recommend/marks', () => HttpResponse.json(marks)),
+    http.post('/api/recommend/marks', async ({ request }) => {
+      const body = await request.json() as TasteMark & { on: boolean }
+      posted.push(body)
+      marks = body.on ? [...marks, body] : marks.filter(m => m.mark !== body.mark)
+      return HttpResponse.json(marks)
+    }),
+    http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: [suggested], seeds: 1 })),
+    http.get('/api/recommend/shelf', () => HttpResponse.json({ books: [book], total: 1 })),
+    http.get('/api/recommend/search', () => HttpResponse.json({ books: [], authors: [{ author_key: 'mara quill', name: 'Mara Quill' }] })),
+  )
+  return posted
+}
+
+it('shows each suggestion with why and where to start, and records a verdict', async () => {
+  const posted = serve()
+  const { user } = setup(<ForYouPage />)
+  expect(await screen.findByText(/readers who liked it liked this, similar description/)).toBeInTheDocument()
+  expect(screen.getByText('Start with Glass Orchard')).toBeInTheDocument()
+  await user.click(screen.getByRole('checkbox', { name: 'Group by theme' }))
+  expect(await screen.findByRole('heading', { name: 'Crime' })).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Like: Salt Roads' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Like: Salt Roads' })).toHaveAttribute('aria-pressed', 'true'))
+  expect(posted).toEqual([expect.objectContaining({ mark: 'like', on: true, title_key: 'salt roads' })])
+})
+
+it('finds an author to favourite and lists it in the history, where it can be removed', async () => {
+  const posted = serve()
+  const { user } = setup(<ForYouPage />, { route: '/for-you?tab=find' })
+  await user.type(await screen.findByLabelText('Find a book or author'), 'quill')
+  await user.click(await screen.findByRole('button', { name: 'Favourite author: Mara Quill' }))
+  await waitFor(() => expect(posted).toHaveLength(1))
+  await user.click(screen.getByRole('tab', { name: 'History' }))
+  await user.click(await screen.findByRole('button', { name: 'Remove Mara Quill' }))
+  await waitFor(() => expect(screen.getByText('No history yet')).toBeInTheDocument())
+})
+
+it('offers the shelf for rating', async () => {
+  serve()
+  setup(<ForYouPage />, { route: '/for-you?tab=shelf' })
+  expect(await screen.findByText(/1 book in your library with no rating/)).toBeInTheDocument()
+})
