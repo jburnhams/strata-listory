@@ -256,6 +256,8 @@ export const recommendApi = {
   mark: (target: TasteTarget, mark: TasteMarkName, on = true, id?: number) => req<TasteMark[]>('/api/recommend/marks', send('POST', { ...target, mark, on, id })),
   suggestions: (style: 'explore' | 'obvious') => req<{ books: Suggested[]; seeds: number }>(`/api/recommend/suggestions?style=${style}`),
   shelf: () => req<{ books: RecBook[]; total: number }>('/api/recommend/shelf'),
+  toGet: () => req<RecBook[]>('/api/recommend/to-get'),
+  unowned: () => req<{ author_key: string; name: string; books: RecBook[] }[]>('/api/recommend/to-get/authors'),
   author: (authorKey: string) => req<RecBook[]>(`/api/recommend/author?${new URLSearchParams({ author_key: authorKey })}`),
   missed: () => req<{ author_key: string; name: string; total: number; books: RecBook[] }[]>('/api/recommend/missed'),
   search: (q: string) => req<{ books: RecBook[]; authors: { author_key: string; name: string }[] }>(`/api/recommend/search?${new URLSearchParams({ q })}`),

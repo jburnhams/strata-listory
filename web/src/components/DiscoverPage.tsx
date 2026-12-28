@@ -1,6 +1,7 @@
 // The one question: "What would I not have found?" The finding: how many marks the suggestions start from.
 // Only authors not yet known, a few per theme, popularity held against a book: the obvious ones are on Tick off.
 import { useState } from 'react'
+import { keepPreviousData } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { Checkbox, DataView, EmptyState, PageHeader, format, useLoad } from 'strata-react'
 import { recommendApi, type Suggested } from '../api'
@@ -18,7 +19,7 @@ export default function DiscoverPage() {
   const [grouped, setGrouped] = useState(true)
   // the marks are part of the key: a new mark is a new set of suggestions
   const seeds = marking.marks.map(m => `${m.mark}:${m.title_key}:${m.author_key}`).sort().join('|')
-  const load = useLoad({ queryKey: ['taste', 'suggestions', seeds], queryFn: () => recommendApi.suggestions('explore') })
+  const load = useLoad({ queryKey: ['taste', 'suggestions', seeds], queryFn: () => recommendApi.suggestions('explore'), placeholderData: keepPreviousData })
   const count = load.status === 'ready' ? load.data.seeds : 0
   return (
     <div className="space-y-5">
