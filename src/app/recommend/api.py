@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app import settings
+from app.identify.textkeys import people, person_key
 from app.recommend import audiblesims, marks, rank
 from app.store.api import get_session
 
@@ -31,6 +32,20 @@ def index() -> sqlite3.Connection:
     return rank.connect(str(path))
 
 
+def on_shelf(s: Session, db: sqlite3.Connection) -> tuple[set[rank.Key], set[int]]:
+    """The library's books as keys (its own and the index's) and as index ids."""
+    entries = marks.shelf(s)
+    keys = {key for key, _, _ in entries}
+    ids = set()
+    for title, author in {(t, a) for _, t, a in entries}:
+        found = rank.find(db, title, person_key(next(iter(people(author)), author)))
+        if found is not None:
+            ids.add(found)
+            row = db.execute("select title_key, author_key from book where id = ?", (found,)).fetchone()
+            keys.add((row[0], row[1]))
+    return keys, ids
+
+
 def sims_store() -> audiblesims.Sims:
     return audiblesims.Sims(folder() / "sims.sqlite")
 
@@ -44,11 +59,13 @@ class MarkIn(BaseModel):
     title: str = ""
     author: str = ""
     asin: str = ""
+    id: int | None = None  # the mark being removed, as listed
 
 
 def _marks(s: Session) -> list[dict]:
     return [
         dict(
+            id=m.id,
             subject=m.subject,
             title_key=m.title_key,
             author_key=m.author_key,
@@ -66,10 +83,10 @@ def get_marks(s: Session = Depends(get_session)) -> list[dict]:
     return _marks(s)
 
 
-def _fetch_sims(asin: str, region: str) -> None:
+def _fetch_sims(store: audiblesims.Sims, asin: str, region: str) -> None:
     with _fetching:
         try:
-            sims_store().fetch(asin, region)
+            store.fetch(asin, region)
         except Exception as e:  # Audible being away only costs this route until the next mark
             print(f"recommend: no Audible list for {asin}: {e}", flush=True)
 
@@ -78,13 +95,18 @@ def _fetch_sims(asin: str, region: str) -> None:
 def post_mark(body: MarkIn, s: Session = Depends(get_session)) -> list[dict]:
     if not body.author_key or (body.subject == "book") != bool(body.title_key):
         raise HTTPException(400, "a book needs its title and author keys, an author only the author key")
-    marks.set_mark(s, **body.model_dump())
-    if body.on and body.asin and body.mark in ("favourite", "read", "like", "want"):
+    marks.set_mark(s, **body.model_dump(exclude={"id"}), row_id=body.id)
+    # The Audible list is an extra: a missing index never fails a mark that is already saved. It is asked for the book
+    # the index holds under these keys, whatever ASIN was sent, and kept where the data directory is now.
+    positive = body.mark in ("favourite", "read", "like", "want")
+    if body.on and body.subject == "book" and positive and (folder() / "recs.sqlite").exists():
         db = index()
-        row = db.execute("select region from book where asin = ?", (body.asin,)).fetchone()
+        row = db.execute(
+            "select asin, region from book where title_key = ? and author_key = ?", (body.title_key, body.author_key)
+        ).fetchone()
         db.close()
         if row:
-            threading.Thread(target=_fetch_sims, args=(body.asin, row[0]), daemon=True).start()
+            threading.Thread(target=_fetch_sims, args=(sims_store(), row[0], row[1]), daemon=True).start()
     return _marks(s)
 
 
@@ -95,7 +117,7 @@ def suggestions(
     db = index()
     rows = marks.active(s)
     mine = [rank.Mark(m.subject, m.title_key, m.author_key, m.mark) for m in rows]
-    shelf = marks.shelf(s)
+    owned, _ = on_shelf(s, db)
     store = sims_store()
     sims: dict[int, list[int]] = {}
     for m in mine:
@@ -106,8 +128,8 @@ def suggestions(
             kept = store.stored(row[1], row[2]) if row else None
             if row and kept:
                 sims[row[0]] = audiblesims.resolve(db, kept, m.author_key)
-    known = {m.author_key for m in mine} | {key[1] for key, _, _ in shelf}
-    books = rank.suggest(db, mine, sims, known, {k for k, _, _ in shelf}, style, min(max(limit, 1), 200))
+    known = {m.author_key for m in mine} | {key[1] for key in owned}
+    books = rank.suggest(db, mine, sims, known, owned, style, min(max(limit, 1), 200))
     db.close()
     seeds = sum(1 for m in mine if m.mark in ("favourite", "like", "want"))
     return dict(books=books, seeds=seeds)
@@ -119,12 +141,11 @@ def shelf_to_rate(limit: int = 40, s: Session = Depends(get_session)) -> dict:
     db = index()
     marked = {(m.title_key, m.author_key) for m in marks.active(s) if m.subject == "book"}
     ids: dict[int, int] = {}
-    done = set()
-    for key, _, _ in marks.shelf(s):
-        row = db.execute("select id, likers + ratings from book where title_key = ? and author_key = ?", key).fetchone()
-        if row:
-            (done.add(row[0]) if key in marked else ids.__setitem__(row[0], row[1]))
-    waiting = sorted((i for i in ids if i not in done), key=lambda i: -ids[i])
+    for i in on_shelf(s, db)[1]:
+        row = db.execute("select title_key, author_key, likers + ratings from book where id = ?", (i,)).fetchone()
+        if (row[0], row[1]) not in marked:
+            ids[i] = row[2]
+    waiting = sorted(ids, key=lambda i: -ids[i])
     out = [rank.card(db, i) for i in waiting[: min(max(limit, 1), 200)]]
     db.close()
     return dict(books=out, total=len(waiting))
@@ -143,7 +164,7 @@ def missed(per_author: int = 8, s: Session = Depends(get_session)) -> list[dict]
     """For each starred author, and each with a book ticked or liked: what of theirs is neither marked nor on the shelf."""
     db = index()
     rows = marks.active(s)
-    have = {(m.title_key, m.author_key) for m in rows if m.subject == "book"} | {key for key, _, _ in marks.shelf(s)}
+    have = {(m.title_key, m.author_key) for m in rows if m.subject == "book"} | on_shelf(s, db)[0]
     wanted: dict[str, str] = {}
     for m in sorted(rows, key=lambda m: m.subject != "author"):  # starred authors first
         if (m.subject == "author" and m.mark == "favourite") or (

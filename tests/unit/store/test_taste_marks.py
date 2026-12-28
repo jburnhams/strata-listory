@@ -33,3 +33,14 @@ def test_a_new_verdict_replaces_the_old_and_a_favourite_stands_beside_it(s):
 
 def test_the_shelf_of_an_empty_library_is_empty(s):
     assert marks.shelf(s) == []
+
+
+def test_a_stale_removal_leaves_the_newer_mark(s):
+    put(s, "like")
+    old = marks.active(s)[0].id
+    put(s, "like", on=False)
+    put(s, "like")
+    marks.set_mark(
+        s, subject="book", title_key="salt roads", author_key="mara quill", mark="like", on=False, row_id=old
+    )
+    assert [m.mark for m in marks.active(s)] == ["like"]

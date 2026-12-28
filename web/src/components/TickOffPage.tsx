@@ -25,7 +25,7 @@ function TickList({ books, marking, showAuthor = false }: { books: RecBook[]; ma
         const verdict = marking.marks.find(m => m.mark !== 'favourite' && same(m, t))?.mark
         return (
           <li key={b.id} className="flex flex-wrap items-center gap-2">
-            <Checkbox label={`${b.title}${b.series && b.series_pos ? ` (${b.series} #${b.series_pos})` : ''}${showAuthor ? ` by ${b.authors[0] ?? ''}` : ''}`} checked={verdict !== undefined && verdict !== 'want' && verdict !== 'not_interested'} onCheckedChange={on => marking.mark(t, on ? 'read' : verdict ?? 'read', on)} />
+            <Checkbox label={`${b.title}${b.series && b.series_pos ? ` (${b.series} #${b.series_pos})` : ''}${showAuthor ? ` by ${b.authors[0] ?? ''}` : ''}`} disabled={marking.load.status !== 'ready'} checked={verdict !== undefined && verdict !== 'want' && verdict !== 'not_interested'} onCheckedChange={on => marking.mark(t, on ? 'read' : verdict ?? 'read', on)} />
             <span className="flex gap-1">
               <Toggle target={t} name="like" label="Like" {...marking} />
               <Toggle target={t} name="dislike" label="Dislike" {...marking} />
@@ -94,11 +94,12 @@ function Shelf({ marking }: { marking: Marking }) {
 }
 
 function History({ marking }: { marking: Marking }) {
-  if (!marking.marks.length) return <EmptyState title="No history yet">Books and authors you mark are listed here.</EmptyState>
   return (
-    <div className="space-y-2">
-      {marking.marks.map(m => <Card key={`${m.mark}:${m.title_key}:${m.author_key}`}><div className="flex flex-wrap items-center gap-2"><Status tone="neutral">{LABEL[m.mark]}</Status><span>{m.subject === 'author' ? m.author : `${m.title} by ${m.author}`}</span><Button size="sm" variant="ghost" aria-label={`Remove ${m.title || m.author}`} onClick={() => marking.mark(m, m.mark, false)}>Remove</Button></div></Card>)}
-    </div>
+    <DataView state={marking.load} isEmpty={d => !d.length} skeleton={skeleton} empty={<EmptyState title="No history yet">Books and authors you mark are listed here.</EmptyState>}>
+    {marks => <div className="space-y-2">
+      {marks.map(m => <Card key={`${m.mark}:${m.title_key}:${m.author_key}`}><div className="flex flex-wrap items-center gap-2"><Status tone="neutral">{LABEL[m.mark]}</Status><span>{m.subject === 'author' ? m.author : `${m.title} by ${m.author}`}</span><Button size="sm" variant="ghost" aria-label={`Remove ${m.title || m.author}`} onClick={() => marking.mark(m, m.mark, false)}>Remove</Button></div></Card>)}
+    </div>}
+    </DataView>
   )
 }
 

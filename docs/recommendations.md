@@ -21,7 +21,7 @@ python scripts/fetch_ratings.py                    # about 13 GB into data/ratin
 uv run --group model python scripts/build_recommendations.py
 ```
 
-A full build takes some hours and can be stopped and run again: it carries on where it stopped (delete `data/recommend/work/` and `recs.building` to start afresh). Needs the Audible index, the Open Library dumps and identify index (for LibraryThing), and the strata-models service (embeddings, role `text-embed`; kept in `data/recommend/vectors.sqlite`). The `meta` table of `recs.sqlite` records how many likes each set contributed.
+A full build takes some hours and can be stopped and run again: it carries on where it stopped, starting the unfinished parts again by itself if the catalogue or its inputs have changed (delete `data/recommend/work/` and `recs.building` to force that, for example after fetching new rating sets). Needs the Audible index, the Open Library dumps and identify index (for LibraryThing), and the strata-models service (embeddings, role `text-embed`; kept in `data/recommend/vectors.sqlite`). The `meta` table of `recs.sqlite` records how many likes each set contributed.
 
 ## Rating sources
 

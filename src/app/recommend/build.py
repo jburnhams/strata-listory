@@ -8,6 +8,7 @@ committed a block at a time in recs.building, and each step carries on from wher
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
@@ -57,6 +58,8 @@ def liked_matrix(pairs: list[tuple[np.ndarray, np.ndarray]], items: int) -> spar
             users.append(dense + offset)
             books.append(b)
             offset += int(dense.max()) + 1
+    if not users:
+        return sparse.csr_matrix((0, items), dtype=np.float32)
     m = sparse.csr_matrix(
         (np.ones(sum(map(len, users)), dtype=np.float32), (np.concatenate(users), np.concatenate(books))),
         (offset, items),
@@ -165,16 +168,40 @@ def themes(v: np.ndarray, genres: list[list[str]], seed: int = 1) -> tuple[np.nd
 Embed = Callable[[list[str]], np.ndarray]
 
 
+def digest(*parts: str | bytes) -> str:
+    h = hashlib.sha256()
+    for part in parts:
+        h.update(part.encode() if isinstance(part, str) else part)
+        h.update(b"\0")
+    return h.hexdigest()[:16]
+
+
+def start(tmp: Path, inputs: str) -> None:
+    """Keep the unfinished index only if it was made from the same inputs: its rows and positions name books by number."""
+    if not tmp.exists():
+        return
+    with closing(sqlite3.connect(tmp)) as db:
+        try:
+            row = db.execute("select value from meta where key = 'inputs'").fetchone()
+        except sqlite3.DatabaseError:
+            row = None
+    if not row or row[0] != inputs:
+        say("the inputs changed since the unfinished index was made: starting it again")
+        tmp.unlink()
+
+
 def read_set(
-    cache: Path, name: str, read: Callable[[], tuple[np.ndarray, np.ndarray]], books: int
+    cache: Path, name: str, read: Callable[[], tuple[np.ndarray, np.ndarray]], books: str
 ) -> tuple[np.ndarray, np.ndarray]:
-    """One set's (reader, book) pairs, from the last run when the catalogue has not changed size since."""
+    """One set's (reader, book) pairs, from the last run when the catalogue numbers the same books the same way (`books`)."""
     path = cache / f"likes-{name}-{books}.npz"
     if path.exists():
         kept = np.load(path)
         return kept["users"], kept["books"]
     users, liked = read()
     cache.mkdir(parents=True, exist_ok=True)
+    for old in cache.glob(f"likes-{name}-*.npz"):
+        old.unlink()
     part = path.with_suffix(".part.npz")
     np.savez(part, users=users, books=liked)
     part.replace(path)
@@ -207,9 +234,10 @@ def build(data: Path, out: Path, embed: Embed) -> None:
     pairs = []
     stats: dict[str, Any] = {}
     readers = {**sources.SOURCES, "librarything": lambda r, c: sources.librarything(r, c, data / "openlibrary")}
+    numbering = digest(*(f"{b.asin}\t{b.title_key}\t{b.author_key}" for b in cat.books))
     for name, read in readers.items():
         say(name)
-        u, b = read_set(out.parent / "work", name, lambda: read(ratings, cat), len(cat.books))
+        u, b = read_set(out.parent / "work", name, lambda: read(ratings, cat), numbering)
         pairs.append((u, b))
         stats[name] = dict(likes=int(len(u)), readers=int(len(np.unique(u))), books=int(len(np.unique(b))))
         say(f"  {stats[name]}")
@@ -226,9 +254,13 @@ def build(data: Path, out: Path, embed: Embed) -> None:
 
     tmp = out.with_suffix(".building")
     out.parent.mkdir(parents=True, exist_ok=True)
+    inputs = digest(numbering, np.array(ids).tobytes(), likers.tobytes(), *texts)
+    start(tmp, inputs)
     # Closed even when a step fails, or Windows will not let a later run rename the file.
     with closing(sqlite3.connect(tmp)) as db:
         db.executescript(SCHEMA.replace("create table ", "create table if not exists "))
+        db.execute("insert or replace into meta values ('inputs', ?)", (inputs,))
+        db.commit()
         kept = set(ids)
         say("also liked")
         rows = np.array([i for i in ids if likers[i] >= MIN_LIKERS])
@@ -279,7 +311,7 @@ def build(data: Path, out: Path, embed: Embed) -> None:
         db.executemany(
             "insert into book values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                (b.id, b.asin, b.region, b.title, b.title_key, b.author_key, json.dumps(b.authors), b.series, b.series_pos,
+                (b.id, b.asin, b.region, b.title, b.title_key, b.author_key, json.dumps(b.authors, ensure_ascii=False), b.series, b.series_pos,
                  round(b.rating, 3), b.ratings, int(likers[b.id]), int(label[n]))
                 for n, b in enumerate(cat.books[i] for i in ids)
             ),

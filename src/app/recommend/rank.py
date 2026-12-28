@@ -14,6 +14,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from app.identify.textkeys import fold, title_key, title_main
+
 # how much each mark says, as a seed; not_interested only hides the book
 MARK_WEIGHT = {"favourite": 1.5, "like": 1.0, "want": 0.4, "read": 0.3, "okay": 0.2, "dislike": -1.0}
 ROUTE_WEIGHT = {"also": 1.0, "audible": 0.7, "alike": 0.4, "author": 0.6}
@@ -46,6 +48,17 @@ def connect(path: str) -> sqlite3.Connection:
 def book_id(db: sqlite3.Connection, key: Key) -> int | None:
     row = db.execute("select id from book where title_key = ? and author_key = ?", key).fetchone()
     return row[0] if row else None
+
+
+def find(db: sqlite3.Connection, title: str, author_key: str) -> int | None:
+    """The indexed book for a title as a library names it: the same full title, or, when this one has no subtitle, that
+    author's most read book with it before a subtitle. A title with a subtitle of its own is never taken for another's."""
+    full = title_key(title)
+    found = book_id(db, (full, author_key))
+    if found is not None or full != title_main(title):
+        return found
+    sql = "select id, title from book where author_key = ? order by likers + ratings desc"
+    return next((r[0] for r in db.execute(sql, (author_key,)) if title_main(r[1]) == full), None)
 
 
 def card(db: sqlite3.Connection, i: int) -> dict[str, Any]:
@@ -198,7 +211,7 @@ def by_author(db: sqlite3.Connection, author_key: str, limit: int = 200) -> list
 def search(db: sqlite3.Connection, q: str, limit: int = 20) -> dict[str, list[dict[str, Any]]]:
     """Books and authors whose words start with every word typed."""
     words = [w for w in "".join(c if c.isalnum() else " " for c in q).split() if w]
-    if not words:
+    if not words or not fold(q):
         return dict(books=[], authors=[])
     match = " ".join(f'"{w}"*' for w in words)
     ids = [r[0] for r in db.execute(
@@ -207,8 +220,8 @@ def search(db: sqlite3.Connection, q: str, limit: int = 20) -> dict[str, list[di
     )]  # fmt: skip
     authors = db.execute(
         "select key, name from author where "
-        + " and ".join("key like ?" for _ in words)
+        + " and ".join("key like ?" for _ in fold(q))
         + " order by likers desc limit 8",
-        [f"%{w.lower()}%" for w in words],
+        [f"%{w}%" for w in fold(q)],
     )
     return dict(books=[card(db, i) for i in ids], authors=[dict(author_key=r[0], name=r[1]) for r in authors])

@@ -1,8 +1,10 @@
 """The recommendation build and ranking, on an invented catalogue and invented readers."""
 
 import gzip
+import io
 import json
 import sqlite3
+import tarfile
 import zipfile
 
 import numpy as np
@@ -98,11 +100,15 @@ def ratings(data):
         )
         z.writestr("BX-Book-Ratings.csv", '"User-ID";"ISBN";"Book-Rating"\n"5";"1";"9"\n"5";"2";"8"\n"6";"1";"0"\n')
 
-    lt = root / "librarything/lthing_data"
+    lt = root / "librarything"
     lt.mkdir(parents=True)
-    (lt / "reviews.txt").write_text(
-        "reviews = {}\n" + "".join(f"reviews[('{w}', 'ann')] = {{'comment': 'x', 'stars': 4.5}}\n" for w in (501, 502))
+    reviews = "reviews = {}\n" + "".join(
+        f"reviews[('{w}', 'ann')] = {{'comment': 'x', 'stars': 4.5}}\n" for w in (501, 502)
     )
+    with tarfile.open(lt / "lthing_data.tar.gz", "w:gz") as tar:
+        member = tarfile.TarInfo("lthing_data/reviews.txt")
+        member.size = len(reviews)
+        tar.addfile(member, io.BytesIO(reviews.encode()))
     ol = data / "openlibrary"
     gz(
         ol / "dumps/editions.txt.gz",
@@ -263,3 +269,47 @@ def test_a_book_is_found_by_its_title_before_the_subtitle():
 def test_an_authors_books_are_listed_series_in_order(recs):
     assert [b["title"] for b in rank.by_author(recs, "ines varga")] == ["Glass Orchard", "Glass Harvest"]
     assert rank.by_author(recs, "nobody") == []
+
+
+def test_volumes_stay_apart_and_two_namings_of_one_work_do_not(tmp_path):
+    folder = tmp_path / "audible"
+    audible(folder)
+    index = sqlite3.connect(folder / "index.sqlite")
+    for asin, region, title in (
+        ("V1", "uk", "Chronicles: Volume One"),
+        ("V2", "uk", "Chronicles: Volume Two"),
+        ("S2", "us", "Salt Roads: A Novel"),
+    ):
+        author = "Mara Quill"
+        index.execute("insert into book values (?,?,?,?,?,?,?,?)", (asin, region, title, "", "", 1, "english", None))
+        index.execute("insert into credit values (?,?,?,?)", (asin, region, "Author", author))
+    index.commit()
+    cat = catalogue.load(folder)
+    assert [b.asin for b in cat.books if b.title.startswith(("Chron", "Salt"))] == ["A1", "V1", "V2"]
+
+
+def test_a_shelf_title_finds_its_subtitled_book_but_never_another_volume(recs):
+    assert rank.find(recs, "Salt Roads", "mara quill") == rank.book_id(recs, ("salt roads", "mara quill"))
+    assert rank.find(recs, "Salt Roads: Volume Two", "mara quill") is None
+    db = sqlite3.connect(":memory:")
+    db.execute("create table book (id, title, title_key, author_key, likers, ratings)")
+    db.execute("insert into book values (4, 'Tides: A Novel', 'tides a novel', 'mara quill', 1, 1)")
+    assert rank.find(db, "Tides", "mara quill") == 4
+
+
+def test_an_unfinished_index_from_other_inputs_is_started_again(tmp_path):
+    part = tmp_path / "recs.building"
+    build.start(part, "one")
+    db = sqlite3.connect(part)
+    db.execute("create table meta (key text primary key, value text)")
+    db.execute("insert into meta values ('inputs', 'one')")
+    db.commit()
+    db.close()
+    build.start(part, "one")
+    assert part.exists()
+    build.start(part, "two")
+    assert not part.exists()
+
+
+def test_no_reader_of_any_known_book_is_an_empty_matrix():
+    assert build.liked_matrix([], 3).shape == (0, 3)

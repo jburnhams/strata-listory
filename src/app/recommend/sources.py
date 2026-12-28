@@ -12,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import tarfile
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -157,8 +158,13 @@ def librarything(root: Path, cat: Catalogue, openlibrary: Path) -> Pairs:
     ratings = []
     pattern = re.compile(r"^reviews\[\('(\d+)', '((?:[^'\\]|\\.)*)'\)\]")
     stars = re.compile(r"'stars': ([0-9.]+)")
-    with open(root / "librarything/lthing_data/reviews.txt", encoding="utf-8", errors="replace") as f:
-        for line in f:
+    # read from the archive as fetched: the reviews are one large member of it
+    with tarfile.open(root / "librarything/lthing_data.tar.gz", "r:gz") as tar:
+        member = next((m for m in tar if m.name.endswith("reviews.txt")), None)
+        data = tar.extractfile(member) if member else None
+        if data is None:
+            raise FileNotFoundError("lthing_data.tar.gz holds no reviews.txt")
+        for line in io.TextIOWrapper(data, encoding="utf-8", errors="replace"):
             head, score = pattern.match(line), stars.search(line)
             if head and score and float(score[1]) >= 4:
                 ratings.append((head[1], head[2]))
@@ -174,7 +180,9 @@ def librarything(root: Path, cat: Catalogue, openlibrary: Path) -> Pairs:
             number, work = ids.search(line), work_of.search(line)
             if number and work and number[1] in wanted:
                 out.setdefault(number[1], work[1])
-        mapping.write_text(json.dumps(out))
+        part = mapping.with_suffix(".part")
+        part.write_text(json.dumps(out))
+        part.replace(mapping)
     db = sqlite3.connect(f"file:{openlibrary / 'identify.sqlite'}?mode=ro", uri=True)
     found = {}
     for number, key in json.loads(mapping.read_text()).items():

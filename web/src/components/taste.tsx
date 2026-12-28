@@ -13,20 +13,28 @@ export const authorTarget = (author_key: string, name: string): TasteTarget => (
 export const same = (m: TasteMark, t: TasteTarget) => m.subject === t.subject && m.title_key === t.title_key && m.author_key === t.author_key
 export const storeLink = (b: RecBook) => `https://www.audible.${b.region === 'us' ? 'com' : 'co.uk'}/pd/${b.asin}`
 
-export type Marking = { marks: TasteMark[]; mark: (t: TasteTarget, m: TasteMarkName, on: boolean) => void }
+const useMarksLoad = () => useLoad({ queryKey: ['taste', 'marks'], queryFn: recommendApi.marks })
+export type Marking = { marks: TasteMark[]; load: ReturnType<typeof useMarksLoad>; mark: (t: TasteTarget, m: TasteMarkName, on: boolean) => void }
+
+// Saves go one at a time: each answers with every mark, so an earlier answer arriving late would undo a later tick.
+let saving: Promise<unknown> = Promise.resolve()
 
 export function useMarks(): Marking {
   const qc = useQueryClient()
-  const load = useLoad({ queryKey: ['taste', 'marks'], queryFn: recommendApi.marks })
+  const load = useMarksLoad()
   const mark = (t: TasteTarget, m: TasteMarkName, on: boolean) => {
-    recommendApi.mark(t, m, on).then(marks => qc.setQueryData(['taste', 'marks'], marks), e => toast.show({ tone: 'warning', title: e instanceof Error ? e.message : String(e) }))
+    saving = saving.then(() => {
+      // a removal names the row on screen, so it cannot take away a newer one made elsewhere
+      const seen = on ? undefined : qc.getQueryData<TasteMark[]>(['taste', 'marks'])?.find(x => x.mark === m && same(x, t))?.id
+      return recommendApi.mark(t, m, on, seen).then(marks => qc.setQueryData(['taste', 'marks'], marks), e => toast.show({ tone: 'warning', title: e instanceof Error ? e.message : String(e) }))
+    })
   }
-  return { marks: load.status === 'ready' ? load.data : [], mark }
+  return { marks: load.status === 'ready' ? load.data : [], load, mark }
 }
 
-export function Toggle({ target, name, label, marks, mark }: { target: TasteTarget; name: TasteMarkName; label: string } & Marking) {
+export function Toggle({ target, name, label, marks, load, mark }: { target: TasteTarget; name: TasteMarkName; label: string } & Marking) {
   const on = marks.some(m => m.mark === name && same(m, target))
-  return <Button size="sm" variant={on ? 'default' : 'outline'} aria-pressed={on} aria-label={`${label}: ${target.title || target.author}`} onClick={() => mark(target, name, !on)}>{label}</Button>
+  return <Button size="sm" variant={on ? 'default' : 'outline'} disabled={load.status !== 'ready'} aria-pressed={on} aria-label={`${label}: ${target.title || target.author}`} onClick={() => mark(target, name, !on)}>{label}</Button>
 }
 
 export function BookCard({ book, marking }: { book: RecBook | Suggested; marking: Marking }) {

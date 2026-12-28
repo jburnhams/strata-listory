@@ -45,9 +45,13 @@ def main() -> None:
         partial.rename(target)
         return f"got {name}"
 
+    failed = 0
     with ThreadPoolExecutor(4) as pool:
         for line in pool.map(fetch, FILES.items()):
             print(line, flush=True)
+            failed += line.startswith("FAILED")
+    if failed:
+        raise SystemExit(f"{failed} downloads failed; run again to carry on")
 
 
 if __name__ == "__main__":

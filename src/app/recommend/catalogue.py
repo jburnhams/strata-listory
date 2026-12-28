@@ -4,11 +4,15 @@ Every rating set is matched to these on the same key, so a rating from any sourc
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.identify.textkeys import person_key, person_variants, title_key, title_main
+
+# a subtitle that only says what kind of book it is: "X: A Novel" is "X", "X: Volume Two" is not
+GENERIC = re.compile(r"\s*[:\-–(]\s*an?\s+(?:[\w']+\s+){0,3}(?:novel|novella|thriller|mystery|memoir)\)?\s*$", re.I)
 
 
 @dataclass
@@ -67,6 +71,7 @@ def load(audible_dir: Path) -> Catalogue:
     for asin, region, name in index.execute("select asin, region, name from credit where role = 'Author'"):
         authors.setdefault((asin, region), []).append(name)
     cat = Catalogue()
+    seen: dict[tuple[str, str], list[tuple[str, bool]]] = {}
     sql = (
         "select asin, region, title, series, series_pos, ratings from book where language = 'english' "
         "and coalesce(abridged, 0) = 0 and region = ? order by ratings desc"
@@ -78,8 +83,14 @@ def load(audible_dir: Path) -> Catalogue:
                 continue
             keys = keys_for(title, names)
             first = (title_main(title), person_key(names[0]))
-            if not keys or not first[0] or not first[1] or first in cat.by_key:
+            if not keys or not first[0] or not first[1]:
                 continue
+            # The same work again (the other store's recording, or with and without a subtitle), not another volume of it
+            full, plain = title_key(title), title_key(GENERIC.sub("", title)) == first[0]
+            versions = seen.setdefault(first, [])
+            if any(full == other or plain or other_plain for other, other_plain in versions):
+                continue
+            versions.append((full, plain))
             cat.add(
                 Book(
                     len(cat.books),

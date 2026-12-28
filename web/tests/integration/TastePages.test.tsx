@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { toast } from 'strata-react'
 import { http, HttpResponse } from 'msw'
 import TickOffPage from '../../src/components/TickOffPage'
 import DiscoverPage from '../../src/components/DiscoverPage'
@@ -17,7 +18,7 @@ function serve() {
     http.post('/api/recommend/marks', async ({ request }) => {
       const body = await request.json() as TasteMark & { on: boolean }
       posted.push(body)
-      marks = body.on ? [...marks, body] : marks.filter(m => m.mark !== body.mark)
+      marks = body.on ? [...marks, { ...body, id: posted.length }] : marks.filter(m => m.mark !== body.mark)
       return HttpResponse.json(marks)
     }),
     http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: [suggested], seeds: 1 })),
@@ -36,6 +37,7 @@ it('discovers new authors with why and where to start, grouped by theme, and rec
   expect(screen.getByText('Start with Glass Orchard')).toBeInTheDocument()
   expect(screen.getByRole('heading', { name: 'Crime' })).toBeInTheDocument()
   await user.click(screen.getByRole('checkbox', { name: 'Group by theme' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Like: Salt Roads' })).toBeEnabled())
   await user.click(screen.getByRole('button', { name: 'Like: Salt Roads' }))
   await waitFor(() => expect(screen.getByRole('button', { name: 'Like: Salt Roads' })).toHaveAttribute('aria-pressed', 'true'))
   expect(posted).toEqual([expect.objectContaining({ mark: 'like', on: true, title_key: 'salt roads' })])
@@ -51,7 +53,9 @@ it('finds an author to favourite and lists it in the history, where it can be re
   const posted = serve()
   const { user } = setup(<TickOffPage />, { route: '/tick-off?tab=find' })
   await user.type(await screen.findByLabelText('Find a book or author'), 'quill')
-  await user.click(await screen.findByRole('button', { name: 'Favourite author: Mara Quill' }))
+  const star = await screen.findByRole('button', { name: 'Favourite author: Mara Quill' })
+  await waitFor(() => expect(star).toBeEnabled())
+  await user.click(star)
   await waitFor(() => expect(posted).toHaveLength(1))
   await user.click(screen.getByRole('tab', { name: 'History' }))
   await user.click(await screen.findByRole('button', { name: 'Remove Mara Quill' }))
@@ -69,7 +73,9 @@ it('stars an author and ticks off their books in a few clicks', async () => {
   const { user } = setup(<TickOffPage />, { route: '/tick-off?tab=find' })
   await user.type(await screen.findByLabelText('Find a book or author'), 'quill')
   await user.click(await screen.findByRole('button', { name: 'Tick off books by Mara Quill' }))
-  await user.click(await screen.findByRole('checkbox', { name: 'Salt Roads (Tides #2)' }))
+  const box = await screen.findByRole('checkbox', { name: 'Salt Roads (Tides #2)' })
+  await waitFor(() => expect(box).toBeEnabled())
+  await user.click(box)
   await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Salt Roads (Tides #2)' })).toBeChecked())
   expect(posted).toEqual([expect.objectContaining({ mark: 'read', on: true })])
 })
@@ -84,6 +90,7 @@ it('unticks a book, and takes a like and a dislike from the list', async () => {
   const posted = serve()
   const { user } = setup(<TickOffPage />, { route: '/tick-off?tab=missed' })
   const tick = await screen.findByRole('checkbox', { name: 'Salt Roads (Tides #2)' })
+  await waitFor(() => expect(tick).toBeEnabled())
   await user.click(tick)
   await waitFor(() => expect(tick).toBeChecked())
   await user.click(tick)
@@ -102,8 +109,12 @@ it('says what to do when there is nothing yet', async () => {
   const { user } = setup(<DiscoverPage />)
   expect(await screen.findByText('Nothing to suggest yet')).toBeInTheDocument()
   setup(<TickOffPage />, { route: '/tick-off?tab=shelf' })
-  await user.click(await screen.findByRole('button', { name: 'Like: Salt Roads' }))
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Like: Salt Roads' })).toHaveAttribute('aria-pressed', 'false'))
+  const show = vi.spyOn(toast, 'show')
+  const like = await screen.findByRole('button', { name: 'Like: Salt Roads' })
+  await waitFor(() => expect(like).toBeEnabled())
+  await user.click(like)
+  await waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({ tone: 'warning' })))
+  expect(like).toHaveAttribute('aria-pressed', 'false')
 })
 
 it('lists books with no series, rating or theme plainly', async () => {

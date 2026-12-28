@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.identify.textkeys import person_key, title_key, title_main
+from app.identify.textkeys import people, person_key, title_key, title_main
 from app.recommend.rank import Key
 from app.store.models import Listen, ListenChoice, ListenPart, TasteMark
 
@@ -29,8 +29,12 @@ def set_mark(
     title: str = "",
     author: str = "",
     asin: str = "",
+    row_id: int | None = None,
 ) -> None:
-    """Add or remove one mark. A favourite stands beside a verdict; a new verdict replaces the old one."""
+    """Add or remove one mark. A favourite stands beside a verdict; a new verdict replaces the old one. A removal that
+    names the row it saw (`row_id`) leaves a newer one alone."""
+    if s.get_bind().dialect.name == "postgresql":  # two clicks at once on one book or author take turns
+        s.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"taste:{subject}:{title_key}:{author_key}"))))
     now = datetime.now(UTC).replace(tzinfo=None)
     query = select(TasteMark).where(
         TasteMark.removed_at.is_(None),
@@ -44,7 +48,7 @@ def set_mark(
             continue
         if on and row.mark == mark:
             have = True
-        elif on or row.mark == mark:
+        elif on or (row.mark == mark and row_id in (None, row.id)):
             row.removed_at = now
     s.flush()
     if on and not have:
@@ -87,7 +91,7 @@ def shelf(s: Session) -> list[tuple[Key, str, str]]:
             found[lid] = (detail["title"], detail["authors"][0])
     out: dict[Key, tuple[str, str]] = {}
     for title, author in found.values():
-        name = person_key(author)
+        name = person_key(next(iter(people(author)), author))  # a chosen field may join several names
         for key in (title_key(title), title_main(title)):
             if key and name:
                 out[(key, name)] = (title, author)
