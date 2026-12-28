@@ -254,7 +254,7 @@ export interface Suggested extends RecBook { score: number; because: { seed: str
 export const recommendApi = {
   marks: () => req<TasteMark[]>('/api/recommend/marks'),
   mark: (target: TasteTarget, mark: TasteMarkName, on = true) => req<TasteMark[]>('/api/recommend/marks', send('POST', { ...target, mark, on })),
-  suggestions: (newAuthors: boolean) => req<{ books: Suggested[]; seeds: number }>(`/api/recommend/suggestions?new_authors=${newAuthors}`),
+  suggestions: (style: 'explore' | 'obvious') => req<{ books: Suggested[]; seeds: number }>(`/api/recommend/suggestions?style=${style}`),
   shelf: () => req<{ books: RecBook[]; total: number }>('/api/recommend/shelf'),
   author: (authorKey: string) => req<RecBook[]>(`/api/recommend/author?${new URLSearchParams({ author_key: authorKey })}`),
   missed: () => req<{ author_key: string; name: string; total: number; books: RecBook[] }[]>('/api/recommend/missed'),

@@ -2,13 +2,12 @@
 
 Each marked book or author adds to the books near it: by what readers liked together, by Audible's "listeners also chose", by what the
 descriptions say, and through authors readers like together. Each route's numbers are scaled to that seed's strongest, so a bestseller
-with thousands of readers does not outvote a quiet favourite. Audible's rating then nudges the total. By default every author already
-known (marked, or on the shelf) is left out: the aim is what you would not have found yourself."""
+with thousands of readers does not outvote a quiet favourite. Audible's rating then nudges the total. Exploring leaves out every author
+already known (marked, or on the shelf): the aim there is what you would not have found yourself."""
 
 from __future__ import annotations
 
 import json
-import math
 import sqlite3
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -20,6 +19,11 @@ MARK_WEIGHT = {"favourite": 1.5, "like": 1.0, "want": 0.4, "read": 0.3, "okay": 
 ROUTE_WEIGHT = {"also": 1.0, "audible": 0.7, "alike": 0.4, "author": 0.6}
 ALIKE_FLOOR = 0.55  # cosine below this is what any two English blurbs share
 PRIOR_RATING, PRIOR_COUNT = 4.3, 50
+# The two screens rank the same evidence differently: "obvious" is what has probably been read (known authors, the widely read first),
+# "explore" is what would not be found alone (new authors, popularity held against a book, no theme taking the page over).
+STYLE_POPULARITY = dict(obvious=0.25, explore=-0.2)
+PER_AUTHOR = dict(obvious=3, explore=1)
+THEME_CAP = 6
 
 
 @dataclass(frozen=True)
@@ -72,7 +76,7 @@ def suggest(
     sims: Mapping[int, Sequence[int]],
     known_authors: set[str],
     owned: set[Key],
-    new_authors: bool = True,
+    style: str = "explore",
     limit: int = 60,
 ) -> list[dict[str, Any]]:
     """`sims` is Audible's list per marked book id (best first). Returns cards with `score` and `because` (the seeds behind it)."""
@@ -129,24 +133,24 @@ def suggest(
     ranked: list[tuple[float, int]] = []
     for i, s in score.items():
         if s > 0:
-            r = db.execute("select rating, ratings from book where id = ?", (i,)).fetchone()
+            r = db.execute("select rating, ratings, likers from book where id = ?", (i,)).fetchone()
             if r:
-                ranked.append((s * quality(r[0], r[1]) / (1 + 0.05 * math.log10(1 + r[1])), i))
+                popularity = (10 + r[1] + r[2]) ** STYLE_POPULARITY[style]
+                ranked.append((s * quality(r[0], r[1]) * popularity, i))
     ranked.sort(reverse=True)
 
     out: list[dict[str, Any]] = []
-    used: set[str] = set()
+    used: dict[str, int] = defaultdict(int)
+    themes: dict[str, int] = defaultdict(int)
     for total, i in ranked:
         book = card(db, i)
         key = (book["title_key"], book["author_key"])
-        if (
-            key in marked
-            or key in owned
-            or book["author_key"] in used
-            or (new_authors and book["author_key"] in known_authors)
-        ):
+        if key in marked or key in owned or used[book["author_key"]] >= PER_AUTHOR[style]:
             continue
-        used.add(book["author_key"])
+        if style == "explore" and (book["author_key"] in known_authors or themes[book["theme"]] >= THEME_CAP):
+            continue
+        used[book["author_key"]] += 1
+        themes[book["theme"]] += 1
         seeds: dict[str, set[str]] = defaultdict(set)
         for (seed, route), _ in sorted(why[i].items(), key=lambda x: -x[1])[:4]:
             seeds[seed].add(route)

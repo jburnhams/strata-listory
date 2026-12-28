@@ -89,7 +89,9 @@ def post_mark(body: MarkIn, s: Session = Depends(get_session)) -> list[dict]:
 
 
 @router.get("/suggestions")
-def suggestions(new_authors: bool = True, limit: int = 60, s: Session = Depends(get_session)) -> dict:
+def suggestions(
+    style: Literal["explore", "obvious"] = "explore", limit: int = 60, s: Session = Depends(get_session)
+) -> dict:
     db = index()
     rows = marks.active(s)
     mine = [rank.Mark(m.subject, m.title_key, m.author_key, m.mark) for m in rows]
@@ -105,7 +107,7 @@ def suggestions(new_authors: bool = True, limit: int = 60, s: Session = Depends(
             if row and kept:
                 sims[row[0]] = audiblesims.resolve(db, kept, m.author_key)
     known = {m.author_key for m in mine} | {key[1] for key, _, _ in shelf}
-    books = rank.suggest(db, mine, sims, known, {k for k, _, _ in shelf}, new_authors, min(max(limit, 1), 200))
+    books = rank.suggest(db, mine, sims, known, {k for k, _, _ in shelf}, style, min(max(limit, 1), 200))
     db.close()
     seeds = sum(1 for m in mine if m.mark in ("favourite", "like", "want"))
     return dict(books=books, seeds=seeds)

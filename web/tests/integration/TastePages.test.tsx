@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { http, HttpResponse } from 'msw'
-import ForYouPage from '../../src/components/ForYouPage'
+import TickOffPage from '../../src/components/TickOffPage'
+import DiscoverPage from '../../src/components/DiscoverPage'
 import type { TasteMark } from '../../src/api'
 import { setup, screen, waitFor } from '../utils/render'
 import { server } from '../utils/server'
@@ -28,21 +29,27 @@ function serve() {
   return posted
 }
 
-it('shows each suggestion with why and where to start, and records a verdict', async () => {
+it('discovers new authors with why and where to start, grouped by theme, and records a verdict', async () => {
   const posted = serve()
-  const { user } = setup(<ForYouPage />)
+  const { user } = setup(<DiscoverPage />)
   expect(await screen.findByText(/readers who liked it liked this, similar description/)).toBeInTheDocument()
   expect(screen.getByText('Start with Glass Orchard')).toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: 'Crime' })).toBeInTheDocument()
   await user.click(screen.getByRole('checkbox', { name: 'Group by theme' }))
-  expect(await screen.findByRole('heading', { name: 'Crime' })).toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Like: Salt Roads' }))
   await waitFor(() => expect(screen.getByRole('button', { name: 'Like: Salt Roads' })).toHaveAttribute('aria-pressed', 'true'))
   expect(posted).toEqual([expect.objectContaining({ mark: 'like', on: true, title_key: 'salt roads' })])
 })
 
+it('asks first about the books probably read', async () => {
+  serve()
+  setup(<TickOffPage />)
+  expect(await screen.findByRole('checkbox', { name: 'Salt Roads (Tides #2) by Mara Quill' })).toBeInTheDocument()
+})
+
 it('finds an author to favourite and lists it in the history, where it can be removed', async () => {
   const posted = serve()
-  const { user } = setup(<ForYouPage />, { route: '/for-you?tab=find' })
+  const { user } = setup(<TickOffPage />, { route: '/tick-off?tab=find' })
   await user.type(await screen.findByLabelText('Find a book or author'), 'quill')
   await user.click(await screen.findByRole('button', { name: 'Favourite author: Mara Quill' }))
   await waitFor(() => expect(posted).toHaveLength(1))
@@ -53,13 +60,13 @@ it('finds an author to favourite and lists it in the history, where it can be re
 
 it('offers the shelf for rating', async () => {
   serve()
-  setup(<ForYouPage />, { route: '/for-you?tab=shelf' })
+  setup(<TickOffPage />, { route: '/tick-off?tab=shelf' })
   expect(await screen.findByText(/1 book in your library with no rating/)).toBeInTheDocument()
 })
 
 it('stars an author and ticks off their books in a few clicks', async () => {
   const posted = serve()
-  const { user } = setup(<ForYouPage />, { route: '/for-you?tab=find' })
+  const { user } = setup(<TickOffPage />, { route: '/tick-off?tab=find' })
   await user.type(await screen.findByLabelText('Find a book or author'), 'quill')
   await user.click(await screen.findByRole('button', { name: 'Tick off books by Mara Quill' }))
   await user.click(await screen.findByRole('checkbox', { name: 'Salt Roads (Tides #2)' }))
@@ -69,6 +76,6 @@ it('stars an author and ticks off their books in a few clicks', async () => {
 
 it('lists what is missed by the authors already known', async () => {
   serve()
-  setup(<ForYouPage />, { route: '/for-you?tab=missed' })
+  setup(<TickOffPage />, { route: '/tick-off?tab=missed' })
   expect(await screen.findByText('1 book not ticked')).toBeInTheDocument()
 })

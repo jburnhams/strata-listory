@@ -1,0 +1,116 @@
+// The one question: "Which of these have I read?" The finding: how many books and authors are marked so far.
+// Quick ticking of the likely ones comes first; this page feeds Discover, which is the one for finding something new.
+import { useEffect, useState } from 'react'
+import { Button, Checkbox, DataView, EmptyState, Field, Input, PageHeader, Status, Tabs, format, useLoad } from 'strata-react'
+import { recommendApi, type RecBook } from '../api'
+import { BookCard, LABEL, Toggle, authorTarget, bookTarget, same, skeleton, useMarks, type Marking } from './taste'
+import { Card } from './ui'
+
+function Probably({ marking }: { marking: Marking }) {
+  // fetched when the tab opens and left alone while ticking, so rows do not jump away under the pointer
+  const load = useLoad({ queryKey: ['taste', 'probably'], queryFn: () => recommendApi.suggestions('obvious'), staleTime: 0, gcTime: 0 })
+  return (
+    <DataView state={load} isEmpty={d => !d.books.length} skeleton={skeleton} empty={<EmptyState title="Nothing to tick yet">Star a few authors on the Find tab first.</EmptyState>}>
+      {d => <TickList books={d.books} marking={marking} showAuthor />}
+    </DataView>
+  )
+}
+
+/** One line a book, for ticking through a list quickly: a tick is "read", the rest only when there is something to say. */
+function TickList({ books, marking, showAuthor = false }: { books: RecBook[]; marking: Marking; showAuthor?: boolean }) {
+  return (
+    <ul className="space-y-1">
+      {books.map(b => {
+        const t = bookTarget(b)
+        const verdict = marking.marks.find(m => m.mark !== 'favourite' && same(m, t))?.mark
+        return (
+          <li key={b.id} className="flex flex-wrap items-center gap-2">
+            <Checkbox label={`${b.title}${b.series && b.series_pos ? ` (${b.series} #${b.series_pos})` : ''}${showAuthor ? ` by ${b.authors[0] ?? ''}` : ''}`} checked={verdict !== undefined && verdict !== 'want' && verdict !== 'not_interested'} onCheckedChange={on => marking.mark(t, on ? 'read' : verdict ?? 'read', on)} />
+            <span className="flex gap-1">
+              <Toggle target={t} name="like" label="Like" {...marking} />
+              <Toggle target={t} name="dislike" label="Dislike" {...marking} />
+            </span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function AuthorBooks({ authorKey, marking }: { authorKey: string; marking: Marking }) {
+  const load = useLoad({ queryKey: ['taste', 'author', authorKey], queryFn: () => recommendApi.author(authorKey) })
+  return <DataView state={load} isEmpty={d => !d.length} skeleton={skeleton} empty={<EmptyState title="No books found" />}>{d => <TickList books={d} marking={marking} />}</DataView>
+}
+
+/** An author found by search: star them, or open their books and tick off what has been read. */
+function AuthorRow({ authorKey, name, marking }: { authorKey: string; name: string; marking: Marking }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <Card>
+      <div className="flex flex-wrap items-center gap-2">
+        <span>{name}</span>
+        <Toggle target={authorTarget(authorKey, name)} name="favourite" label="Favourite author" {...marking} />
+        <Button size="sm" variant="ghost" aria-expanded={open} aria-label={`Tick off books by ${name}`} onClick={() => setOpen(!open)}>Tick off books</Button>
+      </div>
+      {open && <div className="mt-2"><AuthorBooks authorKey={authorKey} marking={marking} /></div>}
+    </Card>
+  )
+}
+
+function Missed({ marking }: { marking: Marking }) {
+  // fetched when the tab opens and left alone while ticking, so rows do not jump away under the pointer
+  const load = useLoad({ queryKey: ['taste', 'missed'], queryFn: recommendApi.missed, staleTime: 0, gcTime: 0 })
+  return (
+    <DataView state={load} isEmpty={d => !d.length} skeleton={skeleton} empty={<EmptyState title="Nothing missed">Star an author or tick a book on the Find tab.</EmptyState>}>
+      {d => <div className="space-y-3">{d.map(a => <Card key={a.author_key}><h2>{a.name} <span className="type-caption text-muted-foreground">{format.count(a.total, 'book')} not ticked</span></h2><TickList books={a.books} marking={marking} /></Card>)}</div>}
+    </DataView>
+  )
+}
+
+function Find({ marking }: { marking: Marking }) {
+  const [typed, setTyped] = useState(''), [q, setQ] = useState('')
+  useEffect(() => { const t = setTimeout(() => setQ(typed.trim()), 250); return () => clearTimeout(t) }, [typed])
+  const load = useLoad({ queryKey: ['taste', 'search', q], queryFn: () => recommendApi.search(q) })
+  return (
+    <div className="space-y-3">
+      <Field label="Find a book or author" hint="Any English audiobook on Audible, not only what you own"><Input type="search" value={typed} onChange={e => setTyped(e.target.value)} placeholder="e.g. john grisham" /></Field>
+      {q && <DataView state={load} isEmpty={d => !d.books.length && !d.authors.length} skeleton={skeleton} empty={<EmptyState title="Nothing found">Try fewer words.</EmptyState>}>
+        {d => <div className="space-y-2">
+          {d.authors.map(a => <AuthorRow key={a.author_key} authorKey={a.author_key} name={a.name} marking={marking} />)}
+          {d.books.map(b => <BookCard key={b.id} book={b} marking={marking} />)}
+        </div>}
+      </DataView>}
+    </div>
+  )
+}
+
+function Shelf({ marking }: { marking: Marking }) {
+  const load = useLoad({ queryKey: ['taste', 'shelf'], queryFn: recommendApi.shelf })
+  return (
+    <DataView state={load} isEmpty={d => d.books.length === 0} skeleton={skeleton} empty={<EmptyState title="Every book on your shelf is marked">Find more on the Find tab.</EmptyState>}>
+      {d => <div className="space-y-2"><p className="type-caption text-muted-foreground">{format.count(d.total, 'book')} in your library with no rating. Reload the page for more.</p>{d.books.map(b => <BookCard key={b.id} book={b} marking={marking} />)}</div>}
+    </DataView>
+  )
+}
+
+function History({ marking }: { marking: Marking }) {
+  if (!marking.marks.length) return <EmptyState title="No history yet">Books and authors you mark are listed here.</EmptyState>
+  return (
+    <div className="space-y-2">
+      {marking.marks.map(m => <Card key={`${m.mark}:${m.title_key}:${m.author_key}`}><div className="flex flex-wrap items-center gap-2"><Status tone="neutral">{LABEL[m.mark]}</Status><span>{m.subject === 'author' ? m.author : `${m.title} by ${m.author}`}</span><Button size="sm" variant="ghost" aria-label={`Remove ${m.title || m.author}`} onClick={() => marking.mark(m, m.mark, false)}>Remove</Button></div></Card>)}
+    </div>
+  )
+}
+
+export default function TickOffPage() {
+  const marking = useMarks()
+  const marked = marking.marks.filter(m => m.mark !== 'not_interested' && m.mark !== 'want').length
+  return (
+    <div className="space-y-5">
+      <PageHeader title="Tick off" scope="What you have read" finding={marked ? { text: `${format.count(marked, 'mark')} so far` } : undefined} />
+      <Tabs param="tab" label="List" items={[{ value: '', label: 'Probably read' }, { value: 'missed', label: 'Missed by your authors' }, { value: 'find', label: 'Find' }, { value: 'shelf', label: 'My shelf' }, { value: 'history', label: 'History' }]}>
+        {tab => tab === 'shelf' ? <Shelf marking={marking} /> : tab === 'find' ? <Find marking={marking} /> : tab === 'missed' ? <Missed marking={marking} /> : tab === 'history' ? <History marking={marking} /> : <Probably marking={marking} />}
+      </Tabs>
+    </div>
+  )
+}

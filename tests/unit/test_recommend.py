@@ -171,9 +171,40 @@ def test_a_dislike_counts_against_and_audibles_list_counts_for(recs):
     assert "audible" in next(b for b in books if b["id"] == garden)["because"][0]["routes"]
 
 
+def test_the_obvious_screen_keeps_known_authors_and_exploring_does_not(recs):
+    known = {"ines varga", "mara quill"}
+    assert all(b["author_key"] not in known for b in rank.suggest(recs, [SALT], {}, known, set()))
+    obvious = rank.suggest(recs, [SALT], {}, known, set(), "obvious")
+    assert obvious[0]["title"] == "Glass Orchard"
+
+
 def test_a_later_book_in_a_series_says_where_to_start(recs):
     third = rank.card(recs, rank.book_id(recs, ("glass harvest", "ines varga")))
     assert rank.series_start(recs, third) == "Glass Orchard"
+
+
+def test_a_stopped_build_carries_on_from_the_kept_likes_and_blocks(tmp_path, monkeypatch):
+    audible(tmp_path / "audible")
+    ratings(tmp_path)
+    monkeypatch.setattr(build, "MIN_LIKERS", 2)
+    out = tmp_path / "recommend/recs.sqlite"
+
+    def stopped(texts):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        build.build(tmp_path, out, stopped)
+
+    def not_again(*a):
+        raise AssertionError("a kept set was read again")
+
+    monkeypatch.setattr(sources, "SOURCES", dict.fromkeys(sources.SOURCES, not_again))
+    monkeypatch.setattr(sources, "librarything", not_again)
+    build.build(tmp_path, out, embed)
+    db = rank.connect(str(out))
+    pairs = [tuple(p) for p in db.execute("select book, other from also")]
+    assert len(pairs) == len(set(pairs)) > 0
+    db.close()
 
 
 def test_search_finds_books_and_authors_by_the_start_of_words(recs):

@@ -1,6 +1,11 @@
 # Listening history and recommendations
 
-Star authors and tick off books you have read on the **For you** page (**Find and tick off**); **Missed** lists what you have not ticked by those authors. Books and authors can also be marked (favourite, like, okay, dislike, want to read, not interested); suggestions come from those marks. By default they leave out every author you have marked or own, because the point is to find writers you do not know.
+Two screens:
+
+- **Tick off**: what you have probably read. Widely read books near your marks, then what you have not ticked by your authors, search (star an author, open their list, tick), your shelf, and the history.
+- **Discover**: something new. Only authors you have not marked or own, one book each, popularity held against a book and no theme taking the page over.
+
+Marks are favourite, read, like, okay, dislike, want to read and not interested.
 
 ## Parts
 
@@ -16,7 +21,7 @@ python scripts/fetch_ratings.py                    # about 13 GB into data/ratin
 uv run --group model python scripts/build_recommendations.py
 ```
 
-Needs the Audible index, the Open Library dumps and identify index (for LibraryThing), and the strata-models service (embeddings, role `text-embed`; kept in `data/recommend/vectors.sqlite`). The `meta` table of `recs.sqlite` records how many likes each set contributed.
+A full build takes some hours and can be stopped and run again: it carries on where it stopped (delete `data/recommend/work/` and `recs.building` to start afresh). Needs the Audible index, the Open Library dumps and identify index (for LibraryThing), and the strata-models service (embeddings, role `text-embed`; kept in `data/recommend/vectors.sqlite`). The `meta` table of `recs.sqlite` records how many likes each set contributed.
 
 ## Rating sources
 

@@ -1,7 +1,10 @@
 """Offline build of data/recommend/recs.sqlite, the only file the server reads: every candidate book, its neighbours by what readers
 liked together and by what its description says, the same for authors, and a theme for each book. `scripts/build_recommendations.py`.
 
-Neighbours never share an author: the point is to find books a reader would not have found by following the writers they know."""
+Neighbours never share an author: the point is to find books a reader would not have found by following the writers they know.
+
+A full build takes some hours, so it can be stopped and run again: what each set liked is kept in data/recommend/work/, the index is
+committed a block at a time in recs.building, and each step carries on from where it stopped. Delete both to start afresh."""
 
 from __future__ import annotations
 
@@ -90,7 +93,6 @@ def neighbours(
             score = value / (norm[item] * norm[others]) * count / (count + SHRINK)
             for i in np.argsort(-score)[:KEEP]:
                 yield int(item), int(others[i]), round(float(score[i]), 5), int(count[i])
-        say(f"  neighbours {min(start + chunk, len(rows))}/{len(rows)}")
 
 
 def clean(text: str) -> str:
@@ -121,19 +123,21 @@ def describe(audible_dir: Path, cat: Catalogue, ids: list[int]) -> tuple[list[st
     return texts, genres
 
 
-def closest(v: np.ndarray, group: np.ndarray, chunk: int = 1000) -> Iterator[tuple[int, int, float]]:
-    """For each row of `v`, the KEEP nearest rows outside its group."""
+def closest(
+    v: np.ndarray, group: np.ndarray, rows: np.ndarray | None = None, chunk: int = 1000
+) -> Iterator[tuple[int, int, float]]:
+    """For each of `rows` of `v` (all of them by default), the KEEP nearest rows outside its group."""
     keep = min(KEEP, len(v) - 1)
-    for start in range(0, len(v), chunk):
-        sims = v[start : start + chunk] @ v.T
-        for k, row in enumerate(sims):
-            row[group == group[start + k]] = -1
+    rows = np.arange(len(v)) if rows is None else rows
+    for start in range(0, len(rows), chunk):
+        part = rows[start : start + chunk]
+        for item, row in zip(part, v[part] @ v.T, strict=True):
+            row[group == group[item]] = -1
             top = np.argpartition(-row, keep - 1)[:keep]
             for j in top[np.argsort(-row[top])]:
                 if row[j] <= -1:
                     break  # only its own author is left
-                yield start + k, int(j), round(float(row[j]), 4)
-        say(f"  alike {min(start + chunk, len(v))}/{len(v)}")
+                yield int(item), int(j), round(float(row[j]), 4)
 
 
 def themes(v: np.ndarray, genres: list[list[str]], seed: int = 1) -> tuple[np.ndarray, list[str]]:
@@ -160,6 +164,40 @@ def themes(v: np.ndarray, genres: list[list[str]], seed: int = 1) -> tuple[np.nd
 Embed = Callable[[list[str]], np.ndarray]
 
 
+def read_set(
+    cache: Path, name: str, read: Callable[[], tuple[np.ndarray, np.ndarray]], books: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """One set's (reader, book) pairs, from the last run when the catalogue has not changed size since."""
+    path = cache / f"likes-{name}-{books}.npz"
+    if path.exists():
+        kept = np.load(path)
+        return kept["users"], kept["books"]
+    users, liked = read()
+    cache.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(".part.npz")
+    np.savez(part, users=users, books=liked)
+    part.replace(path)
+    return users, liked
+
+
+def in_blocks(
+    db: sqlite3.Connection,
+    step: str,
+    rows: np.ndarray,
+    block: int,
+    sql: str,
+    make: Callable[[np.ndarray], Iterator[Any]],
+) -> None:
+    """Insert what `make` yields for each block of `rows`, committing the block with the position reached, so a rerun resumes."""
+    row = db.execute("select value from meta where key = ?", (step,)).fetchone()
+    for start in range(int(row[0]) if row else 0, len(rows), block):
+        part = rows[start : start + block]
+        with db:
+            db.executemany(sql, make(part))
+            db.execute("insert or replace into meta values (?, ?)", (step, str(start + len(part))))
+        say(f"  {step} {start + len(part)}/{len(rows)}")
+
+
 def build(data: Path, out: Path, embed: Embed) -> None:
     say("catalogue")
     cat = load(data / "audible")
@@ -170,7 +208,7 @@ def build(data: Path, out: Path, embed: Embed) -> None:
     readers = {**sources.SOURCES, "librarything": lambda r, c: sources.librarything(r, c, data / "openlibrary")}
     for name, read in readers.items():
         say(name)
-        u, b = read(ratings, cat)
+        u, b = read_set(out.parent / "work", name, lambda: read(ratings, cat), len(cat.books))
         pairs.append((u, b))
         stats[name] = dict(likes=int(len(u)), readers=int(len(np.unique(u))), books=int(len(np.unique(b))))
         say(f"  {stats[name]}")
@@ -186,14 +224,20 @@ def build(data: Path, out: Path, embed: Embed) -> None:
     author_of = np.array([author_ids[b.author_key] for b in cat.books])
 
     tmp = out.with_suffix(".building")
-    tmp.unlink(missing_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(tmp)
-    db.executescript(SCHEMA)
+    db.executescript(SCHEMA.replace("create table ", "create table if not exists "))
     kept = set(ids)
     say("also liked")
     rows = np.array([i for i in ids if likers[i] >= MIN_LIKERS])
-    db.executemany("insert into also values (?,?,?,?)", (r for r in neighbours(m, author_of, rows) if r[1] in kept))
+    in_blocks(
+        db,
+        "also",
+        rows,
+        2000,
+        "insert into also values (?,?,?,?)",
+        lambda part: (r for r in neighbours(m, author_of, part) if r[1] in kept),
+    )
     say("authors also liked")
     by_author = sparse.csr_matrix(
         (np.ones(len(cat.books), dtype=np.float32), (np.arange(len(cat.books)), author_of)),
@@ -204,24 +248,31 @@ def build(data: Path, out: Path, embed: Embed) -> None:
     author_likers = np.asarray(a.sum(axis=0)).ravel().astype(int)
     keys = list(author_ids)
     rows = np.flatnonzero(author_likers >= MIN_LIKERS)
+    every = np.arange(len(keys))
+
+    def authors(part: np.ndarray) -> Iterator[tuple[str, str, float, int]]:
+        return ((keys[i], keys[j], score, n) for i, j, score, n in neighbours(a, every, part))
+
+    in_blocks(db, "author_also", rows, 2000, "insert into author_also values (?,?,?,?)", authors)
     db.executemany(
-        "insert into author_also values (?,?,?,?)",
-        ((keys[i], keys[j], s, n) for i, j, s, n in neighbours(a, np.arange(len(keys)), rows)),
-    )
-    db.executemany(
-        "insert into author values (?,?,?)",
+        "insert or replace into author values (?,?,?)",
         ((k, author_names[k], int(author_likers[n])) for k, n in author_ids.items()),
     )
+    db.commit()
 
     say("embedding")
     v = embed(texts).astype(np.float32)
     v /= np.linalg.norm(v, axis=1, keepdims=True)
     say("alike")
-    index = np.array(ids)
-    db.executemany(
-        "insert into alike values (?,?,?)", ((ids[i], ids[j], s) for i, j, s in closest(v, author_of[index]))
-    )
+    group = author_of[np.array(ids)]
+
+    def similar(part: np.ndarray) -> Iterator[tuple[int, int, float]]:
+        return ((ids[i], ids[j], score) for i, j, score in closest(v, group, part))
+
+    in_blocks(db, "alike", np.arange(len(ids)), 1000, "insert into alike values (?,?,?)", similar)
     label, names = themes(v, genres)
+    db.execute("delete from theme")
+    db.execute("delete from book")
     db.executemany("insert into theme values (?,?)", enumerate(names))
     db.executemany(
         "insert into book values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -231,11 +282,11 @@ def build(data: Path, out: Path, embed: Embed) -> None:
             for n, b in enumerate(cat.books[i] for i in ids)
         ),
     )  # fmt: skip
-    db.execute("insert into meta values ('sources', ?)", (json.dumps(stats),))
+    db.execute("insert or replace into meta values ('sources', ?)", (json.dumps(stats),))
     db.executescript(
-        "create index also_book on also(book); create index alike_book on alike(book); create index author_also_author on author_also(author);"
-        "create index book_key on book(title_key, author_key); create index book_author on book(author_key); create index book_asin on book(asin);"
-        "create virtual table search using fts5(title, authors, series, content='book', content_rowid='id', tokenize='unicode61 remove_diacritics 2');"
+        "create index if not exists also_book on also(book); create index if not exists alike_book on alike(book); create index if not exists author_also_author on author_also(author);"
+        "create index if not exists book_key on book(title_key, author_key); create index if not exists book_author on book(author_key); create index if not exists book_asin on book(asin);"
+        "create virtual table if not exists search using fts5(title, authors, series, content='book', content_rowid='id', tokenize='unicode61 remove_diacritics 2');"
         "insert into search(search) values ('rebuild');"
     )
     db.commit()
