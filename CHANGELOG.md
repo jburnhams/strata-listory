@@ -4,6 +4,7 @@ Newest first, grouped by day. One entry per change, in the same commit or PR as 
 
 ## 2026-12-28: listening history and recommendations
 
+- "Not interested" on every Tick off and To get list: the book leaves the list and counts slightly against its like.
 - A **To get** page: books marked "To get" (was "want to read"), which move there from Discover, and the unowned books of authors you know.
 - New **Tick off** and **Discover** pages: favourite books and authors, tick off books read, list what you have missed by those authors, rate books (like, okay, dislike, want to read, not interested), rate what is on the shelf, search all of Audible. Marks are `listory.taste_mark` (migration `a7c0de77a007`).
 - Suggestions from what other readers liked (UCSD Goodreads, Amazon Reviews 2023, goodbooks-10k, Book-Crossing, LibraryThing), Audible's similar-titles list, description embeddings and authors read together; Discover leaves out authors you already know; books carry a theme from clustering. `scripts/fetch_ratings.py`, `scripts/build_recommendations.py`, `docs/recommendations.md`.

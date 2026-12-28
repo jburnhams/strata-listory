@@ -5,7 +5,7 @@ import { Link } from 'react-router'
 import { Card as Panel } from './ui'
 import { DataView, EmptyState, PageHeader, Tabs, format, useLoad } from 'strata-react'
 import { recommendApi } from '../api'
-import { BookCard, Toggle, bookTarget, skeleton, storeLink, useMarks, type Marking } from './taste'
+import { BookCard, Toggle, bookTarget, skeleton, storeLink, useMarks, wanted, type Marking } from './taste'
 
 function Mine({ marking }: { marking: Marking }) {
   // the marks are part of the key: taking a book off the list, or marking it read, drops it here
@@ -27,11 +27,12 @@ function ByAuthors({ marking }: { marking: Marking }) {
       {d => <div className="space-y-3">{d.map(a => (
         <Panel key={a.author_key}>
           <h2>{a.name}</h2>
-          <ul className="space-y-1">{a.books.map(b => (
+          <ul className="space-y-1">{a.books.filter(wanted(marking.marks)).map(b => (
             <li key={b.id} className="flex flex-wrap items-center gap-2">
               <a className="underline" href={storeLink(b)} target="_blank" rel="noreferrer">{b.title}</a>
               {b.series && b.series_pos && <span className="type-caption text-muted-foreground">{b.series} #{b.series_pos}</span>}
               <Toggle target={bookTarget(b)} name="want" label="To get" {...marking} />
+              <Toggle target={bookTarget(b)} name="not_interested" label="Not interested" {...marking} />
             </li>
           ))}</ul>
         </Panel>
