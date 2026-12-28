@@ -3,6 +3,7 @@ import { toast } from 'strata-react'
 import { http, HttpResponse } from 'msw'
 import TickOffPage from '../../src/components/TickOffPage'
 import DiscoverPage from '../../src/components/DiscoverPage'
+import ToGetPage from '../../src/components/ToGetPage'
 import type { TasteMark } from '../../src/api'
 import { setup, screen, waitFor } from '../utils/render'
 import { server } from '../utils/server'
@@ -22,6 +23,7 @@ function serve() {
       return HttpResponse.json(marks)
     }),
     http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: [suggested], seeds: 1 })),
+    http.get('/api/recommend/to-get', () => HttpResponse.json(marks.some(m => m.mark === 'want') ? [book] : [])),
     http.get('/api/recommend/shelf', () => HttpResponse.json({ books: [book], total: 1 })),
     http.get('/api/recommend/author', () => HttpResponse.json([book])),
     http.get('/api/recommend/missed', () => HttpResponse.json([{ author_key: 'mara quill', name: 'Mara Quill', total: 1, books: [book] }])),
@@ -124,4 +126,18 @@ it('lists books with no series, rating or theme plainly', async () => {
   setup(<DiscoverPage />)
   expect(await screen.findByRole('heading', { name: 'Other' })).toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'Salt Roads' })).toHaveAttribute('href', 'https://www.audible.com/pd/B0AAAAAAA1')
+})
+
+it('adds a known author\'s book to the list to get, and takes it off again', async () => {
+  const posted = serve()
+  const { user } = setup(<ToGetPage />, { route: '/to-get?tab=authors' })
+  const add = await screen.findByRole('button', { name: 'To get: Salt Roads' })
+  await waitFor(() => expect(add).toBeEnabled())
+  await user.click(add)
+  await waitFor(() => expect(add).toHaveAttribute('aria-pressed', 'true'))
+  await user.click(screen.getByRole('tab', { name: 'My list' }))
+  expect(await screen.findByText('1 book to get')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'To get: Salt Roads' }))
+  expect(await screen.findByText('Nothing on the list')).toBeInTheDocument()
+  expect(posted).toHaveLength(2)
 })

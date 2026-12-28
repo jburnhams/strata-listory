@@ -151,6 +151,22 @@ def shelf_to_rate(limit: int = 40, s: Session = Depends(get_session)) -> dict:
     return dict(books=out, total=len(waiting))
 
 
+@router.get("/to-get")
+def to_get(s: Session = Depends(get_session)) -> list[dict]:
+    """The books marked to get that the library does not hold yet, the latest first."""
+    db = index()
+    owned = on_shelf(s, db)[0]
+    out = []
+    for m in marks.active(s):
+        key = (m.title_key, m.author_key)
+        if m.subject == "book" and m.mark == "want" and key not in owned:
+            found = rank.book_id(db, key)
+            if found is not None:
+                out.append(rank.card(db, found))
+    db.close()
+    return out
+
+
 @router.get("/author")
 def author_books(author_key: str) -> list[dict]:
     db = index()
