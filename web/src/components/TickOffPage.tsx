@@ -88,8 +88,8 @@ function Find({ marking }: { marking: Marking }) {
 function Shelf({ marking }: { marking: Marking }) {
   const load = useLoad({ queryKey: ['taste', 'shelf'], queryFn: recommendApi.shelf })
   return (
-    <DataView state={load} isEmpty={d => d.books.length === 0} skeleton={skeleton} empty={<EmptyState title="Every book on your shelf is marked">Find more on the Find tab.</EmptyState>}>
-      {d => <div className="space-y-2"><p className="type-caption text-muted-foreground">{format.count(d.total, 'book')} in your library with no rating. Reload the page for more.</p>{d.books.filter(wanted(marking.marks)).map(b => <BookCard key={b.id} book={b} marking={marking} />)}</div>}
+    <DataView state={load} isEmpty={d => !d.books.some(wanted(marking.marks))} skeleton={skeleton} empty={<EmptyState title="Every book on your shelf is marked">Find more on the Find tab.</EmptyState>}>
+      {d => <div className="space-y-2"><p className="type-caption text-muted-foreground">{format.count(d.total - d.books.filter(b => !wanted(marking.marks)(b)).length, 'book')} in your library with no rating. Reload the page for more.</p>{d.books.filter(wanted(marking.marks)).map(b => <BookCard key={b.id} book={b} marking={marking} />)}</div>}
     </DataView>
   )
 }
