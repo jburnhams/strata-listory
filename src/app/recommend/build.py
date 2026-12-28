@@ -16,6 +16,7 @@ import sys
 import zlib
 from collections import Counter
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -225,72 +226,72 @@ def build(data: Path, out: Path, embed: Embed) -> None:
 
     tmp = out.with_suffix(".building")
     out.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(tmp)
-    db.executescript(SCHEMA.replace("create table ", "create table if not exists "))
-    kept = set(ids)
-    say("also liked")
-    rows = np.array([i for i in ids if likers[i] >= MIN_LIKERS])
-    in_blocks(
-        db,
-        "also",
-        rows,
-        2000,
-        "insert into also values (?,?,?,?)",
-        lambda part: (r for r in neighbours(m, author_of, part) if r[1] in kept),
-    )
-    say("authors also liked")
-    by_author = sparse.csr_matrix(
-        (np.ones(len(cat.books), dtype=np.float32), (np.arange(len(cat.books)), author_of)),
-        (len(cat.books), len(author_ids)),
-    )
-    a = (m @ by_author).tocsr()
-    a.data[:] = 1
-    author_likers = np.asarray(a.sum(axis=0)).ravel().astype(int)
-    keys = list(author_ids)
-    rows = np.flatnonzero(author_likers >= MIN_LIKERS)
-    every = np.arange(len(keys))
+    # Closed even when a step fails, or Windows will not let a later run rename the file.
+    with closing(sqlite3.connect(tmp)) as db:
+        db.executescript(SCHEMA.replace("create table ", "create table if not exists "))
+        kept = set(ids)
+        say("also liked")
+        rows = np.array([i for i in ids if likers[i] >= MIN_LIKERS])
+        in_blocks(
+            db,
+            "also",
+            rows,
+            2000,
+            "insert into also values (?,?,?,?)",
+            lambda part: (r for r in neighbours(m, author_of, part) if r[1] in kept),
+        )
+        say("authors also liked")
+        by_author = sparse.csr_matrix(
+            (np.ones(len(cat.books), dtype=np.float32), (np.arange(len(cat.books)), author_of)),
+            (len(cat.books), len(author_ids)),
+        )
+        a = (m @ by_author).tocsr()
+        a.data[:] = 1
+        author_likers = np.asarray(a.sum(axis=0)).ravel().astype(int)
+        keys = list(author_ids)
+        rows = np.flatnonzero(author_likers >= MIN_LIKERS)
+        every = np.arange(len(keys))
 
-    def authors(part: np.ndarray) -> Iterator[tuple[str, str, float, int]]:
-        return ((keys[i], keys[j], score, n) for i, j, score, n in neighbours(a, every, part))
+        def authors(part: np.ndarray) -> Iterator[tuple[str, str, float, int]]:
+            return ((keys[i], keys[j], score, n) for i, j, score, n in neighbours(a, every, part))
 
-    in_blocks(db, "author_also", rows, 2000, "insert into author_also values (?,?,?,?)", authors)
-    db.executemany(
-        "insert or replace into author values (?,?,?)",
-        ((k, author_names[k], int(author_likers[n])) for k, n in author_ids.items()),
-    )
-    db.commit()
+        in_blocks(db, "author_also", rows, 2000, "insert into author_also values (?,?,?,?)", authors)
+        db.executemany(
+            "insert or replace into author values (?,?,?)",
+            ((k, author_names[k], int(author_likers[n])) for k, n in author_ids.items()),
+        )
+        db.commit()
 
-    say("embedding")
-    v = embed(texts).astype(np.float32)
-    v /= np.linalg.norm(v, axis=1, keepdims=True)
-    say("alike")
-    group = author_of[np.array(ids)]
+        say("embedding")
+        v = embed(texts).astype(np.float32)
+        v /= np.linalg.norm(v, axis=1, keepdims=True)
+        say("alike")
+        group = author_of[np.array(ids)]
 
-    def similar(part: np.ndarray) -> Iterator[tuple[int, int, float]]:
-        return ((ids[i], ids[j], score) for i, j, score in closest(v, group, part))
+        def similar(part: np.ndarray) -> Iterator[tuple[int, int, float]]:
+            return ((ids[i], ids[j], score) for i, j, score in closest(v, group, part))
 
-    in_blocks(db, "alike", np.arange(len(ids)), 1000, "insert into alike values (?,?,?)", similar)
-    label, names = themes(v, genres)
-    db.execute("delete from theme")
-    db.execute("delete from book")
-    db.executemany("insert into theme values (?,?)", enumerate(names))
-    db.executemany(
-        "insert into book values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (
-            (b.id, b.asin, b.region, b.title, b.title_key, b.author_key, json.dumps(b.authors), b.series, b.series_pos,
-             round(b.rating, 3), b.ratings, int(likers[b.id]), int(label[n]))
-            for n, b in enumerate(cat.books[i] for i in ids)
-        ),
-    )  # fmt: skip
-    db.execute("insert or replace into meta values ('sources', ?)", (json.dumps(stats),))
-    db.executescript(
-        "create index if not exists also_book on also(book); create index if not exists alike_book on alike(book); create index if not exists author_also_author on author_also(author);"
-        "create index if not exists book_key on book(title_key, author_key); create index if not exists book_author on book(author_key); create index if not exists book_asin on book(asin);"
-        "create virtual table if not exists search using fts5(title, authors, series, content='book', content_rowid='id', tokenize='unicode61 remove_diacritics 2');"
-        "insert into search(search) values ('rebuild');"
-    )
-    db.commit()
-    db.close()
+        in_blocks(db, "alike", np.arange(len(ids)), 1000, "insert into alike values (?,?,?)", similar)
+        label, names = themes(v, genres)
+        db.execute("delete from theme")
+        db.execute("delete from book")
+        db.executemany("insert into theme values (?,?)", enumerate(names))
+        db.executemany(
+            "insert into book values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                (b.id, b.asin, b.region, b.title, b.title_key, b.author_key, json.dumps(b.authors), b.series, b.series_pos,
+                 round(b.rating, 3), b.ratings, int(likers[b.id]), int(label[n]))
+                for n, b in enumerate(cat.books[i] for i in ids)
+            ),
+        )  # fmt: skip
+        db.execute("insert or replace into meta values ('sources', ?)", (json.dumps(stats),))
+        db.executescript(
+            "create index if not exists also_book on also(book); create index if not exists alike_book on alike(book); create index if not exists author_also_author on author_also(author);"
+            "create index if not exists book_key on book(title_key, author_key); create index if not exists book_author on book(author_key); create index if not exists book_asin on book(asin);"
+            "create virtual table if not exists search using fts5(title, authors, series, content='book', content_rowid='id', tokenize='unicode61 remove_diacritics 2');"
+            "insert into search(search) values ('rebuild');"
+        )
+        db.commit()
     tmp.replace(out)
     say(f"wrote {out}")
 
