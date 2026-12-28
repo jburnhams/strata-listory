@@ -1,0 +1,227 @@
+"""Suggestions from marks, read from recs.sqlite alone.
+
+Each marked book or author adds to the books near it: by what readers liked together, by Audible's "listeners also chose", by what the
+descriptions say, and through authors readers like together. Each route's numbers are scaled to that seed's strongest, so a bestseller
+with thousands of readers does not outvote a quiet favourite. Audible's rating then nudges the total. Exploring leaves out every author
+already known (marked, or on the shelf): the aim there is what you would not have found yourself."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from app.identify.textkeys import fold, title_key, title_main
+
+# how much each mark says, as a seed; not_interested only hides the book
+MARK_WEIGHT = {"favourite": 1.5, "like": 1.0, "want": 0.4, "read": 0.3, "okay": 0.2, "dislike": -1.0}
+ROUTE_WEIGHT = {"also": 1.0, "audible": 0.7, "alike": 0.4, "author": 0.6}
+ALIKE_FLOOR = 0.55  # cosine below this is what any two English blurbs share
+PRIOR_RATING, PRIOR_COUNT = 4.3, 50
+# The two screens rank the same evidence differently: "obvious" is what has probably been read (known authors, the widely read first),
+# "explore" is what would not be found alone (new authors, popularity held against a book, no theme taking the page over).
+STYLE_POPULARITY = dict(obvious=0.25, explore=-0.2)
+PER_AUTHOR = dict(obvious=3, explore=1)
+THEME_CAP = 6
+
+
+@dataclass(frozen=True)
+class Mark:
+    subject: str
+    title_key: str
+    author_key: str
+    mark: str
+
+
+Key = tuple[str, str]
+
+
+def connect(path: str) -> sqlite3.Connection:
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def book_id(db: sqlite3.Connection, key: Key) -> int | None:
+    row = db.execute("select id from book where title_key = ? and author_key = ?", key).fetchone()
+    return row[0] if row else None
+
+
+def find(db: sqlite3.Connection, title: str, author_key: str) -> int | None:
+    """The indexed book for a title as a library names it: the same full title, or, when this one has no subtitle, that
+    author's most read book with it before a subtitle. A title with a subtitle of its own is never taken for another's."""
+    full = title_key(title)
+    found = book_id(db, (full, author_key))
+    if found is not None or full != title_main(title):
+        return found
+    sql = "select id, title from book where author_key = ? order by likers + ratings desc"
+    return next((r[0] for r in db.execute(sql, (author_key,)) if title_main(r[1]) == full), None)
+
+
+def card(db: sqlite3.Connection, i: int) -> dict[str, Any]:
+    r = db.execute(
+        "select b.*, t.name theme_name from book b left join theme t on t.id = b.theme where b.id = ?", (i,)
+    ).fetchone()
+    return dict(
+        id=r["id"], asin=r["asin"], region=r["region"], title=r["title"], title_key=r["title_key"],
+        author_key=r["author_key"], authors=json.loads(r["authors"]), series=r["series"], series_pos=r["series_pos"],
+        rating=r["rating"], ratings=r["ratings"], theme=r["theme_name"] or "",
+    )  # fmt: skip
+
+
+def _scaled(rows: Sequence[tuple[Any, float]], floor: float = 0.0) -> list[tuple[Any, float]]:
+    top = max((s for _, s in rows), default=0.0)
+    return [(k, max(s - floor, 0.0) / (top - floor)) for k, s in rows] if top > floor else []
+
+
+def quality(rating: float, ratings: int) -> float:
+    """A factor around 1: the average rating, pulled to the usual 4.3 until enough people have rated."""
+    q = (rating * ratings + PRIOR_RATING * PRIOR_COUNT) / (ratings + PRIOR_COUNT) if rating else PRIOR_RATING
+    return min(max(1 + (q - PRIOR_RATING) * 0.8, 0.5), 1.3)
+
+
+def suggest(
+    db: sqlite3.Connection,
+    marks: Sequence[Mark],
+    sims: Mapping[int, Sequence[int]],
+    known_authors: set[str],
+    owned: set[Key],
+    style: str = "explore",
+    limit: int = 60,
+) -> list[dict[str, Any]]:
+    """`sims` is Audible's list per marked book id (best first). Returns cards with `score` and `because` (the seeds behind it)."""
+    score: dict[int, float] = defaultdict(float)
+    why: dict[int, dict[tuple[str, str], float]] = defaultdict(lambda: defaultdict(float))
+    author_score: dict[str, float] = defaultdict(float)
+    author_why: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    marked: set[Key] = set()
+
+    def add(i: int, amount: float, seed: str, route: str) -> None:
+        score[i] += amount
+        if amount > 0:
+            why[i][(seed, route)] += amount
+
+    def authors_like(author_key: str, weight: float, seed: str) -> None:
+        rows = [
+            (r[0], r[1]) for r in db.execute("select other, score from author_also where author = ?", (author_key,))
+        ]
+        for other, s in _scaled(rows):
+            author_score[other] += weight * s
+            if weight > 0:
+                author_why[other][seed] += weight * s
+
+    for m in marks:
+        weight = MARK_WEIGHT.get(m.mark, 0.0)
+        if m.subject == "author":
+            row = db.execute("select name from author where key = ?", (m.author_key,)).fetchone()
+            authors_like(m.author_key, weight, row[0] if row else m.author_key)
+            continue
+        marked.add((m.title_key, m.author_key))
+        seed = book_id(db, (m.title_key, m.author_key))
+        if not weight or seed is None:
+            continue
+        title = db.execute("select title from book where id = ?", (seed,)).fetchone()[0]
+        for table, route, floor in (("also", "also", 0.0), ("alike", "alike", ALIKE_FLOOR)):
+            rows = [(r[0], r[1]) for r in db.execute(f"select other, score from {table} where book = ?", (seed,))]
+            for other, s in _scaled(rows, floor):
+                add(other, weight * ROUTE_WEIGHT[route] * s, title, route)
+        listed = sims.get(seed, ())
+        for n, other in enumerate(listed):
+            add(other, weight * ROUTE_WEIGHT["audible"] * (1 - n / len(listed)), title, "audible")
+        authors_like(m.author_key, weight * 0.5, title)
+
+    for author, s in sorted(author_score.items(), key=lambda x: -x[1])[:150]:
+        if s <= 0:
+            continue
+        rows = db.execute(
+            "select id from book where author_key = ? order by likers desc, ratings desc limit 3", (author,)
+        )
+        best = max(author_why[author], key=author_why[author].__getitem__, default="")
+        for n, row in enumerate(rows):
+            add(row[0], ROUTE_WEIGHT["author"] * s / (1 + n), best, "author")
+
+    ranked: list[tuple[float, int]] = []
+    for i, s in score.items():
+        if s > 0:
+            r = db.execute("select rating, ratings, likers from book where id = ?", (i,)).fetchone()
+            if r:
+                popularity = (10 + r[1] + r[2]) ** STYLE_POPULARITY[style]
+                ranked.append((s * quality(r[0], r[1]) * popularity, i))
+    ranked.sort(reverse=True)
+
+    out: list[dict[str, Any]] = []
+    used: dict[str, int] = defaultdict(int)
+    themes: dict[str, int] = defaultdict(int)
+    for total, i in ranked:
+        book = card(db, i)
+        key = (book["title_key"], book["author_key"])
+        if key in marked or key in owned or used[book["author_key"]] >= PER_AUTHOR[style]:
+            continue
+        if style == "explore" and (book["author_key"] in known_authors or themes[book["theme"]] >= THEME_CAP):
+            continue
+        used[book["author_key"]] += 1
+        themes[book["theme"]] += 1
+        seeds: dict[str, set[str]] = defaultdict(set)
+        for (seed, route), _ in sorted(why[i].items(), key=lambda x: -x[1])[:4]:
+            seeds[seed].add(route)
+        book["score"] = round(total, 3)
+        book["because"] = [dict(seed=k, routes=sorted(v)) for k, v in list(seeds.items())[:2]]
+        book["start_with"] = series_start(db, book)
+        out.append(book)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def series_start(db: sqlite3.Connection, book: Mapping[str, Any]) -> str:
+    """The first book of the series, when the suggestion is a later one."""
+    if not book["series"] or str(book["series_pos"]) in ("", "1"):
+        return ""
+    row = db.execute(
+        "select title from book where author_key = ? and series = ? and series_pos = '1'",
+        (book["author_key"], book["series"]),
+    ).fetchone()
+    return row[0] if row else ""
+
+
+def by_author(db: sqlite3.Connection, author_key: str, limit: int = 200) -> list[dict[str, Any]]:
+    """An author's books for ticking off: each series together and in order, series and single books ranked by how widely read."""
+    rows = db.execute(
+        "select id, series, series_pos, likers + ratings weight from book where author_key = ? order by weight desc limit ?",
+        (author_key, limit),
+    ).fetchall()
+    top: dict[str, int] = {}
+    for r in rows:
+        if r["series"]:
+            top[r["series"]] = max(top.get(r["series"], 0), r["weight"])
+
+    def order(r: sqlite3.Row) -> tuple[int, str, float]:
+        try:
+            pos = float(str(r["series_pos"]).split("-")[0])
+        except ValueError:
+            pos = float("inf")
+        return -top.get(r["series"], r["weight"]), r["series"] or "", pos
+
+    return [card(db, r["id"]) for r in sorted(rows, key=order)]
+
+
+def search(db: sqlite3.Connection, q: str, limit: int = 20) -> dict[str, list[dict[str, Any]]]:
+    """Books and authors whose words start with every word typed."""
+    words = [w for w in "".join(c if c.isalnum() else " " for c in q).split() if w]
+    if not words or not fold(q):
+        return dict(books=[], authors=[])
+    match = " ".join(f'"{w}"*' for w in words)
+    ids = [r[0] for r in db.execute(
+        "select s.rowid from search s join book b on b.id = s.rowid where search match ? order by b.likers + b.ratings desc limit ?",
+        (match, limit),
+    )]  # fmt: skip
+    authors = db.execute(
+        "select key, name from author where "
+        + " and ".join("key like ?" for _ in fold(q))
+        + " order by likers desc limit 8",
+        [f"%{w}%" for w in fold(q)],
+    )
+    return dict(books=[card(db, i) for i in ids], authors=[dict(author_key=r[0], name=r[1]) for r in authors])

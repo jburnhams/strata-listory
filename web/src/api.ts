@@ -244,3 +244,19 @@ export const matchApi = {
   bbcDetails: () => req<{ candidate_programmes: number; already_cached: number; fetched: number }>('/api/pipeline/bbc-details', send('POST', {})),
   identifyNew: () => req<{ listens: number; accept: number; review: number; none: number }>('/api/pipeline/identify', send('POST', {})),
 }
+
+// Recommendations (src/app/recommend/api.py): marks on books and authors, the shelf to rate, catalogue search and suggestions.
+export type TasteMarkName = 'favourite' | 'read' | 'like' | 'okay' | 'dislike' | 'not_interested' | 'want'
+export interface TasteTarget { subject: 'book' | 'author'; title_key: string; author_key: string; title: string; author: string; asin: string }
+export interface TasteMark extends TasteTarget { id: number; mark: TasteMarkName }
+export interface RecBook { id: number; asin: string; region: string; title: string; title_key: string; author_key: string; authors: string[]; series: string; series_pos: string; rating: number; ratings: number; theme: string }
+export interface Suggested extends RecBook { score: number; because: { seed: string; routes: string[] }[]; start_with: string }
+export const recommendApi = {
+  marks: () => req<TasteMark[]>('/api/recommend/marks'),
+  mark: (target: TasteTarget, mark: TasteMarkName, on = true, id?: number) => req<TasteMark[]>('/api/recommend/marks', send('POST', { ...target, mark, on, id })),
+  suggestions: (style: 'explore' | 'obvious') => req<{ books: Suggested[]; seeds: number }>(`/api/recommend/suggestions?style=${style}`),
+  shelf: () => req<{ books: RecBook[]; total: number }>('/api/recommend/shelf'),
+  author: (authorKey: string) => req<RecBook[]>(`/api/recommend/author?${new URLSearchParams({ author_key: authorKey })}`),
+  missed: () => req<{ author_key: string; name: string; total: number; books: RecBook[] }[]>('/api/recommend/missed'),
+  search: (q: string) => req<{ books: RecBook[]; authors: { author_key: string; name: string }[] }>(`/api/recommend/search?${new URLSearchParams({ q })}`),
+}

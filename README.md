@@ -4,6 +4,8 @@ A local-first app to catalogue and process my audiobooks. The CLI, HTTP API and 
 
 The stack comes from the `python-app-template`: a FastAPI backend and CLI (`src/app/`), a React 19 + TypeScript + Tailwind CSS v4 frontend (`web/`) that builds into the Python package, hermetic unit and integration test suites (pytest + hypothesis, Vitest + Testing Library + MSW), ratcheting coverage gates, and multi-OS GitHub Actions CI.
 
+**Tick off** records what you have read and **Discover** suggests new books from it; see [docs/recommendations.md](docs/recommendations.md).
+
 ## Quick start
 
 ```bash

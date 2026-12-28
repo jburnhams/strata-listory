@@ -453,3 +453,39 @@ class EnrichmentResult(Base):
     synopsis: Mapped[str | None] = mapped_column(default=None)
     reviews: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default_factory=list)
     extra: Mapped[dict[str, Any]] = mapped_column(JSONB, default_factory=dict)
+
+
+TASTE_SUBJECTS = ("book", "author")
+TASTE_MARKS = ("favourite", "read", "like", "okay", "dislike", "not_interested", "want")
+
+
+class TasteMark(Base):
+    """What the owner thinks of a book or an author: the listening history recommendations start from. A change closes the old row
+    (`removed_at`) and adds one, so the history is kept. Books are named by title and first author (`app.identify.textkeys`), not by a
+    work row, because most are books never owned and the keys survive a rebuild of the recommendation index. A favourite stands beside
+    a verdict: one of each may be active."""
+
+    __tablename__ = "taste_mark"
+    id: Mapped[int] = mapped_column(primary_key=True, init=False)
+    subject: Mapped[str]
+    title_key: Mapped[str]  # "" for an author
+    author_key: Mapped[str]
+    mark: Mapped[str]
+    title: Mapped[str] = mapped_column(default="")  # as shown when it was marked
+    author: Mapped[str] = mapped_column(default="")
+    asin: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now(), init=False)
+    removed_at: Mapped[datetime | None] = mapped_column(default=None)
+    __table_args__ = (
+        CheckConstraint(_in("subject", TASTE_SUBJECTS), name="taste_mark_subject"),
+        CheckConstraint(_in("mark", TASTE_MARKS), name="taste_mark_mark"),
+        Index(
+            "taste_mark_active",
+            "subject",
+            "title_key",
+            "author_key",
+            text("(mark = 'favourite')"),
+            unique=True,
+            postgresql_where=text("removed_at is null"),
+        ),
+    )

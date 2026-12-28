@@ -1,0 +1,315 @@
+"""The recommendation build and ranking, on an invented catalogue and invented readers."""
+
+import gzip
+import io
+import json
+import sqlite3
+import tarfile
+import zipfile
+
+import numpy as np
+import pytest
+
+from app.recommend import audiblesims, build, catalogue, rank, sources
+
+# (asin, title, author, series, position)
+BOOKS = [
+    ("A1", "Salt Roads", "Mara Quill", "", ""),
+    ("A2", "Glass Orchard", "Ines Varga", "Orchard", "1"),
+    ("A3", "Glass Harvest", "Ines Varga", "Orchard", "2"),
+    ("A4", "Iron Lake", "Tomas Reed", "", ""),
+    ("A5", "Paper Moon Garden", "Lena Hart", "", ""),
+]
+
+
+def audible(folder):
+    folder.mkdir(parents=True)
+    index = sqlite3.connect(folder / "index.sqlite")
+    index.execute("create table book (asin, region, title, series, series_pos, ratings, language, abridged)")
+    index.execute("create table credit (asin, region, role, name)")
+    raw = sqlite3.connect(folder / "audible.sqlite")
+    raw.execute("create table product (asin, region, raw)")
+    for n, (asin, title, author, series, pos) in enumerate(BOOKS):
+        index.execute(
+            "insert into book values (?,?,?,?,?,?,?,?)", (asin, "uk", title, series, pos, 100 - n, "english", None)
+        )
+        index.execute("insert into credit values (?,?,?,?)", (asin, "uk", "Author", author))
+        product = dict(
+            publisher_summary=f"<p>About {title}</p>",
+            category_ladders=[dict(ladder=[dict(name="Crime" if n % 2 else "Nature")])],
+            rating=dict(overall_distribution=dict(average_rating=4.5, num_ratings=100)),
+        )
+        raw.execute("insert into product values (?,?,?)", (asin, "uk", json.dumps(product)))
+    index.commit()
+    raw.commit()
+
+
+def gz(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt") as f:
+        f.write(text)
+
+
+def ratings(data):
+    """Four readers who like Salt Roads and Glass Orchard, spread over every set."""
+    root = data / "ratings"
+    (root / "goodbooks").mkdir(parents=True)
+    (root / "goodbooks/books.csv").write_text(
+        'book_id,title,original_title,authors\n1,Salt Roads,,Mara Quill\n2,"Glass Orchard (Orchard, #1)",,Ines Varga\n'
+    )
+    rows = "".join(f"{u},{b},5\n" for u in (1, 2) for b in (1, 2))
+    (root / "goodbooks/ratings.csv").write_text("user_id,book_id,rating\n" + rows)
+
+    gr = root / "goodreads"
+    gz(
+        gr / "goodreads_book_authors.json.gz",
+        "".join(
+            json.dumps(dict(author_id=i, name=n)) + "\n"
+            for i, n in (("1", "Mara Quill"), ("2", "Ines Varga"), ("3", "Tomas Reed"))
+        ),
+    )
+    gz(
+        gr / "goodreads_books.json.gz",
+        "".join(
+            json.dumps(dict(book_id=str(e), work_id=str(e + 100), title=t, authors=[dict(author_id=a)])) + "\n"
+            for e, t, a in ((10, "Salt Roads", "1"), (20, "Glass Orchard", "2"), (40, "Iron Lake", "3"))
+        ),
+    )
+    (gr / "book_id_map.csv").write_text("book_id_csv,book_id\n0,10\n1,20\n2,40\n")
+    (gr / "goodreads_interactions.csv").write_text(
+        "user_id,book_id,is_read,rating,is_reviewed\n"
+        + "".join(f"{u},{b},1,5,0\n" for u in (7, 8) for b in (0, 1))
+        + "9,2,1,2,0\n"
+    )
+
+    az = root / "amazon"
+    gz(
+        az / "meta_Books.jsonl.gz",
+        "".join(
+            json.dumps(dict(parent_asin=a, title=t, author=dict(name=n))) + "\n"
+            for a, t, n in (("P1", "Salt Roads", "Mara Quill"), ("P4", "Iron Lake", "Tomas Reed"))
+        ),
+    )
+    gz(az / "Books.csv.gz", "user_id,parent_asin,rating,timestamp\nx,P1,5.0,0\nx,P4,4.0,0\ny,P1,1.0,0\n")
+
+    (root / "bookcrossing").mkdir()
+    with zipfile.ZipFile(root / "bookcrossing/BX-CSV-Dump.zip", "w") as z:
+        z.writestr(
+            "BX-Books.csv",
+            '"ISBN";"Book-Title";"Book-Author"\n"1";"Salt Roads";"Mara Quill"\n"2";"Glass Orchard";"Ines Varga"\n',
+        )
+        z.writestr("BX-Book-Ratings.csv", '"User-ID";"ISBN";"Book-Rating"\n"5";"1";"9"\n"5";"2";"8"\n"6";"1";"0"\n')
+
+    lt = root / "librarything"
+    lt.mkdir(parents=True)
+    reviews = "reviews = {}\n" + "".join(
+        f"reviews[('{w}', 'ann')] = {{'comment': 'x', 'stars': 4.5}}\n" for w in (501, 502)
+    )
+    with tarfile.open(lt / "lthing_data.tar.gz", "w:gz") as tar:
+        member = tarfile.TarInfo("lthing_data/reviews.txt")
+        member.size = len(reviews)
+        tar.addfile(member, io.BytesIO(reviews.encode()))
+    ol = data / "openlibrary"
+    gz(
+        ol / "dumps/editions.txt.gz",
+        "".join(
+            f'/type/edition\t{{"identifiers": {{"librarything": ["{n}"]}}, "works": [{{"key": "/works/OL{n}W"}}]}}\n'
+            for n in (501, 502)
+        ),
+    )
+    db = sqlite3.connect(ol / "identify.sqlite")
+    db.executescript(
+        "create table works(key, title); create table authors(key, name); create table work_authors(work, author);"
+    )
+    for n, title, author in ((501, "Salt Roads", "Mara Quill"), (502, "Glass Orchard", "Ines Varga")):
+        db.execute("insert into works values (?,?)", (f"/works/OL{n}W", title))
+        db.execute("insert into authors values (?,?)", (f"a{n}", author))
+        db.execute("insert into work_authors values (?,?)", (f"/works/OL{n}W", f"a{n}"))
+    db.commit()
+
+
+def embed(texts):
+    # Iron Lake reads like Salt Roads; the rest are unalike
+    return np.array([[1, 0.1 * i, 0] if ("Salt" in t or "Iron" in t) else [0, 1, 0.1 * i] for i, t in enumerate(texts)])
+
+
+@pytest.fixture
+def recs(tmp_path, monkeypatch):
+    audible(tmp_path / "audible")
+    ratings(tmp_path)
+    monkeypatch.setattr(build, "MIN_LIKERS", 2)
+    monkeypatch.setattr(build, "KEEP", 3)
+    monkeypatch.setattr(build, "THEMES", 2)
+    monkeypatch.setattr(build, "SHRINK", 1.0)
+    build.build(tmp_path, tmp_path / "recommend/recs.sqlite", embed)
+    db = rank.connect(str(tmp_path / "recommend/recs.sqlite"))
+    yield db
+    db.close()
+
+
+SALT = rank.Mark("book", "salt roads", "mara quill", "like")
+
+
+def test_readers_of_one_book_are_offered_what_else_they_liked(recs):
+    books = rank.suggest(recs, [SALT], {}, {"mara quill"}, set())
+    assert books[0]["title"] == "Glass Orchard" and books[0]["because"][0]["seed"] == "Salt Roads"
+    assert "also" in books[0]["because"][0]["routes"]
+    assert "mara quill" not in {b["author_key"] for b in books}
+    stats = json.loads(recs.execute("select value from meta where key = 'sources'").fetchone()[0])
+    assert all(stats[name]["likes"] for name in ("goodreads", "amazon", "goodbooks", "bookcrossing", "librarything"))
+
+
+def test_a_favourite_author_leads_to_others_and_marked_or_owned_books_are_left_out(recs):
+    favourite = rank.Mark("author", "", "mara quill", "favourite")
+    assert rank.suggest(recs, [favourite], {}, {"mara quill"}, set())[0]["author_key"] == "ines varga"
+    owned = {("glass orchard", "ines varga")}
+    assert all(b["title"] != "Glass Orchard" for b in rank.suggest(recs, [favourite], {}, set(), owned))
+    hidden = rank.Mark("book", "glass orchard", "ines varga", "not_interested")
+    assert all(b["title"] != "Glass Orchard" for b in rank.suggest(recs, [SALT, hidden], {}, set(), set()))
+
+
+def test_a_dislike_counts_against_and_audibles_list_counts_for(recs):
+    disliked = rank.Mark("book", "salt roads", "mara quill", "dislike")
+    assert rank.suggest(recs, [disliked], {}, set(), set()) == []
+    seed = rank.book_id(recs, ("salt roads", "mara quill"))
+    garden = rank.book_id(recs, ("paper moon garden", "lena hart"))
+    books = rank.suggest(recs, [SALT], {seed: [garden]}, set(), set())
+    assert "audible" in next(b for b in books if b["id"] == garden)["because"][0]["routes"]
+
+
+def test_the_obvious_screen_keeps_known_authors_and_exploring_does_not(recs):
+    known = {"ines varga", "mara quill"}
+    assert all(b["author_key"] not in known for b in rank.suggest(recs, [SALT], {}, known, set()))
+    obvious = rank.suggest(recs, [SALT], {}, known, set(), "obvious")
+    assert obvious[0]["title"] == "Glass Orchard"
+
+
+def test_a_later_book_in_a_series_says_where_to_start(recs):
+    third = rank.card(recs, rank.book_id(recs, ("glass harvest", "ines varga")))
+    assert rank.series_start(recs, third) == "Glass Orchard"
+
+
+def test_a_stopped_build_carries_on_from_the_kept_likes_and_blocks(tmp_path, monkeypatch):
+    audible(tmp_path / "audible")
+    ratings(tmp_path)
+    monkeypatch.setattr(build, "MIN_LIKERS", 2)
+    out = tmp_path / "recommend/recs.sqlite"
+
+    def stopped(texts):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        build.build(tmp_path, out, stopped)
+
+    def not_again(*a):
+        raise AssertionError("a kept set was read again")
+
+    monkeypatch.setattr(sources, "SOURCES", dict.fromkeys(sources.SOURCES, not_again))
+    monkeypatch.setattr(sources, "librarything", not_again)
+    build.build(tmp_path, out, embed)
+    db = rank.connect(str(out))
+    pairs = [tuple(p) for p in db.execute("select book, other from also")]
+    assert len(pairs) == len(set(pairs)) > 0
+    db.close()
+
+
+def test_search_finds_books_and_authors_by_the_start_of_words(recs):
+    found = rank.search(recs, "glas orch")
+    assert [b["title"] for b in found["books"]] == ["Glass Orchard", "Glass Harvest"]  # the series name matches too
+    assert rank.search(recs, "quill")["authors"] == [dict(author_key="mara quill", name="Mara Quill")]
+    assert rank.search(recs, " ") == dict(books=[], authors=[])
+
+
+def test_audibles_list_is_asked_once_then_read_from_disk_and_matched(recs, tmp_path):
+    asked = []
+
+    def request(url):
+        asked.append(url)
+        return dict(
+            similar_products=[
+                dict(asin="zz", title="Iron Lake", authors=[dict(name="Tomas Reed")]),
+                dict(asin="A1", title="Salt Roads", authors=[dict(name="Mara Quill")]),
+            ]
+        )
+
+    store = audiblesims.Sims(tmp_path / "sims.sqlite", request)
+    items = store.fetch("A1", "uk")
+    assert store.fetch("A1", "uk") == items and len(asked) == 1 and store.stored("A2", "uk") is None
+    assert audiblesims.resolve(recs, items, "mara quill") == [rank.book_id(recs, ("iron lake", "tomas reed"))]
+
+
+def test_goodreads_rows_are_filtered_without_awk(tmp_path, monkeypatch):
+    monkeypatch.setattr(sources.shutil, "which", lambda name: None)
+    rows = tmp_path / "rows.csv"
+    rows.write_text("user_id,book_id,is_read,rating,is_reviewed\n1,2,1,5,0\n1,3,1,3,0\n")
+    sources._liked_rows(rows, tmp_path / "liked")
+    assert (tmp_path / "liked").read_text() == "1 2\n"
+
+
+def test_a_book_is_found_by_its_title_before_the_subtitle():
+    cat = catalogue.Catalogue()
+    cat.add(
+        catalogue.Book(
+            0,
+            "A1",
+            "uk",
+            "Salt Roads",
+            "salt roads",
+            ["Mara Quill"],
+            ["mara quill"],
+            "",
+            "",
+            1,
+            keys=catalogue.keys_for("Salt Roads", ["Mara Quill"]),
+        )
+    )
+    assert cat.match("Salt Roads: A Novel", "Quill, Mara") == 0 and cat.match("Other", "Mara Quill") is None
+
+
+def test_an_authors_books_are_listed_series_in_order(recs):
+    assert [b["title"] for b in rank.by_author(recs, "ines varga")] == ["Glass Orchard", "Glass Harvest"]
+    assert rank.by_author(recs, "nobody") == []
+
+
+def test_volumes_stay_apart_and_two_namings_of_one_work_do_not(tmp_path):
+    folder = tmp_path / "audible"
+    audible(folder)
+    index = sqlite3.connect(folder / "index.sqlite")
+    for asin, region, title in (
+        ("V1", "uk", "Chronicles: Volume One"),
+        ("V2", "uk", "Chronicles: Volume Two"),
+        ("S2", "us", "Salt Roads: A Novel"),
+    ):
+        author = "Mara Quill"
+        index.execute("insert into book values (?,?,?,?,?,?,?,?)", (asin, region, title, "", "", 1, "english", None))
+        index.execute("insert into credit values (?,?,?,?)", (asin, region, "Author", author))
+    index.commit()
+    cat = catalogue.load(folder)
+    assert [b.asin for b in cat.books if b.title.startswith(("Chron", "Salt"))] == ["A1", "V1", "V2"]
+
+
+def test_a_shelf_title_finds_its_subtitled_book_but_never_another_volume(recs):
+    assert rank.find(recs, "Salt Roads", "mara quill") == rank.book_id(recs, ("salt roads", "mara quill"))
+    assert rank.find(recs, "Salt Roads: Volume Two", "mara quill") is None
+    db = sqlite3.connect(":memory:")
+    db.execute("create table book (id, title, title_key, author_key, likers, ratings)")
+    db.execute("insert into book values (4, 'Tides: A Novel', 'tides a novel', 'mara quill', 1, 1)")
+    assert rank.find(db, "Tides", "mara quill") == 4
+
+
+def test_an_unfinished_index_from_other_inputs_is_started_again(tmp_path):
+    part = tmp_path / "recs.building"
+    build.start(part, "one")
+    db = sqlite3.connect(part)
+    db.execute("create table meta (key text primary key, value text)")
+    db.execute("insert into meta values ('inputs', 'one')")
+    db.commit()
+    db.close()
+    build.start(part, "one")
+    assert part.exists()
+    build.start(part, "two")
+    assert not part.exists()
+
+
+def test_no_reader_of_any_known_book_is_an_empty_matrix():
+    assert build.liked_matrix([], 3).shape == (0, 3)
