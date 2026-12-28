@@ -2,18 +2,20 @@
 
 A *candidate* is a dict: source (provider name), id, asin, title, subtitle, author, authors, narrators, series, series_position, runtime_minutes, cover_url, language, release_date. Providers fill what they know and leave the rest empty (rating, ratings_count, genres, pages and url only come from community sites)."""
 
-import errno
+import contextlib
 import json
-import time
-import urllib.error
-import urllib.request
+import threading
 from datetime import UTC, datetime, timedelta
-from http.client import IncompleteRead
+
+from strata_python import http as client
 
 from app import db
 from app.ingest.observe import emit, observer
 
 USER_AGENT = "strata-listory/0.1 (personal audiobook catalogue)"
+ATTEMPTS = 3
+MAX_WAIT = 30.0  # the longest a single Retry-After is honoured
+COOL_DOWN = 60.0  # a provider that still says 429 after the retries is left alone this long
 
 
 class MatchError(RuntimeError):
@@ -55,83 +57,56 @@ def candidate(source: str, **f) -> dict:
 
 
 class Http:
-    """A throttled JSON client for one provider. `request` returns the parsed body, None for a 404, and raises MatchError otherwise."""
+    """A throttled JSON client for one provider: strata-python's `http.Http` (the gap between requests, Retry-After, a cool-down, retries) answering the way providers expect. `request` returns the parsed body, None for a 404, and raises MatchError otherwise. Every attempt is shown to the job's observer."""
 
     def __init__(self, label: str, min_interval: float = 0.1, headers: dict | None = None):
-        self.label, self.min_interval, self.headers, self._last = label, min_interval, headers or {}, 0.0
+        self.label, self.min_interval = label, min_interval
+        self._call = threading.local()  # the query body of the request this thread is making, for the observer
+        self.http = client.Http(
+            USER_AGENT,
+            min_interval=min_interval,
+            attempts=ATTEMPTS,
+            max_wait=MAX_WAIT,
+            cool_down=COOL_DOWN,
+            headers={"Content-Type": "application/json", **(headers or {})},
+            observe=self._observe,
+        )
+
+    def _observe(self, reply: client.Reply, attempt: int) -> None:
+        if observer.get() is None:
+            return
+        entry = dict(
+            source=self.label,
+            url=reply.url,
+            query=self._call.query,
+            fetched=datetime.now(UTC).isoformat(),
+            attempt=attempt,
+        )
+        if reply.ok:
+            with contextlib.suppress(ValueError):  # a body that is not JSON is reported by `request`
+                entry["raw"] = reply.text() if self._call.text else reply.json()
+        else:
+            entry["error"] = reply.error or f"HTTP Error {reply.status}"
+            if reply.status:
+                entry["status"], entry["raw"] = reply.status, reply.body.decode("utf8", errors="replace")
+        emit(**entry)
 
     def request(self, url: str, body: dict | None = None, headers: dict | None = None, *, text: bool = False):
-        for attempt in (
-            1,
-            2,
-            3,
-        ):  # a 429 is retried once after Retry-After, a 502/503/504 twice (these services are betas and go down now and then)
-            time.sleep(max(0, self._last + self.min_interval - time.monotonic()))
-            self._last = time.monotonic()
-            req = urllib.request.Request(
-                url,
-                json.dumps(body).encode() if body is not None else None,
-                {"User-Agent": USER_AGENT, "Content-Type": "application/json", **self.headers, **(headers or {})},
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=30) as r:
-                    result = r.read().decode("utf8") if text else json.load(r)
-                emit(
-                    source=self.label,
-                    url=url,
-                    query=body,
-                    fetched=datetime.now(UTC).isoformat(),
-                    attempt=attempt,
-                    raw=result,
-                )
-                return result
-            except urllib.error.HTTPError as e:
-                emit(
-                    source=self.label,
-                    url=url,
-                    query=body,
-                    fetched=datetime.now(UTC).isoformat(),
-                    attempt=attempt,
-                    error=str(e),
-                    status=e.code,
-                    raw=e.read().decode("utf8", errors="replace") if observer.get() else None,
-                )
-                if e.code == 404:
-                    return None
-                if e.code == 429 and attempt == 1:
-                    time.sleep(min(30, int(e.headers.get("Retry-After") or 5)))
-                    continue
-                if e.code in (502, 503, 504) and attempt < 3:
-                    time.sleep(3 * attempt)
-                    continue
-                raise MatchError(f"{self.label} answered {e.code}")
-            except (urllib.error.URLError, OSError, ValueError, IncompleteRead) as e:
-                emit(
-                    source=self.label,
-                    url=url,
-                    query=body,
-                    fetched=datetime.now(UTC).isoformat(),
-                    attempt=attempt,
-                    error=str(e),
-                )
-                reason = e.reason if isinstance(e, urllib.error.URLError) else e
-                transient = isinstance(reason, (ConnectionError, TimeoutError, IncompleteRead)) or (
-                    isinstance(reason, OSError)
-                    and reason.errno
-                    in (
-                        errno.ECONNRESET,
-                        errno.ECONNABORTED,
-                        errno.ECONNREFUSED,
-                        errno.ETIMEDOUT,
-                        errno.EHOSTUNREACH,
-                        errno.ENETUNREACH,
-                    )
-                )
-                # Retry read requests only; a reset must not accidentally replay a mutation.
-                if body is None and transient and attempt < 3:
-                    time.sleep(attempt)
-                    continue
-                raise MatchError(f"{self.label} unreachable: {e}")
+        self._call.query, self._call.text = body, text
+        # A POST is retried only when the server says it did nothing (429): a reset must not replay it.
+        reply = self.http.request("GET" if body is None else "POST", url, json_body=body, headers=headers)
+        if reply.status == 404:
+            return None
+        if reply.limited:
+            raise MatchError(f"{self.label} answered 429")
+        if reply.status and not reply.ok:
+            raise MatchError(f"{self.label} answered {reply.status}")
+        if not reply.ok:
+            raise MatchError(f"{self.label} unreachable: {reply.error}")
+        try:
+            return reply.text() if text else reply.json()
+        except ValueError as e:
+            raise MatchError(f"{self.label} unreachable: {e}") from e
 
 
 def cached(key: str, fetch, days: float = 7):

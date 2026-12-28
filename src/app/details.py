@@ -10,12 +10,12 @@ import re
 import shutil
 import subprocess
 import time
-import urllib.request
 from datetime import UTC, datetime, timedelta
 
 from strata_python import media
 
 from app import db, fs, mirror, providers, read_models, scan, settings
+from app.covers import net
 
 IMAGES = (".jpg", ".jpeg", ".png", ".webp")
 COVER_NAMES = ("cover", "folder", "front", "albumart", "albumartsmall", "artwork")
@@ -225,17 +225,9 @@ def _embedded(files: list[str]) -> bytes | None:
 
 
 def _download(url: str) -> bytes | None:
-    if not url.startswith("https://"):
-        return None
-    try:
-        with urllib.request.urlopen(
-            urllib.request.Request(url, headers={"User-Agent": "strata-listory/0.1 (personal audiobook catalogue)"}),
-            timeout=20,
-        ) as r:
-            b = r.read(6_000_000)
-        return b if _image_kind(b) and len(b) >= MIN_IMAGE_BYTES else None  # a 1x1 placeholder is not a cover
-    except (OSError, ValueError):
-        return None
+    reply = net.get(url, timeout=20)  # https only, throttled per host
+    b = reply.body[:6_000_000] if reply.ok else b""
+    return b if _image_kind(b) and len(b) >= MIN_IMAGE_BYTES else None  # a 1x1 placeholder is not a cover
 
 
 OL_COVERS = "https://covers.openlibrary.org/b"

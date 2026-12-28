@@ -734,7 +734,7 @@ def test_tasks_execute_enrichment_and_net_request(monkeypatch):
         def __exit__(self, *a):
             pass
 
-    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=30: FakeResp())
+    monkeypatch.setattr("strata_python.http.OPENER.open", lambda req, timeout=30: FakeResp())
     r = net.request("https://example.com/api", method="POST", headers={"X-Test": "1"}, body=b"{}")
     assert r.ok and r.json() == {"ok": True}
 

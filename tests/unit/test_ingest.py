@@ -1151,7 +1151,7 @@ def test_raw_response_observer_captures_retries_cache_and_text_without_auth(fake
     from app.providers.base import Http, cached
 
     events = []
-    monkeypatch.setattr("app.providers.base.time.sleep", lambda x: None)
+    monkeypatch.setattr("time.sleep", lambda x: None)
     fake_urlopen.reply(http_error(429, {"limited": True}), {"unknown": "keep"}, "<p>public page</p>")
     with capture(events.append):
         http = Http("test", 0)
@@ -1169,7 +1169,7 @@ def test_apple_and_google_adapters_preserve_detail_fields(fake_urlopen, monkeypa
     from app.providers.googlebooks import GoogleBooks
 
     apple = AppleBooks()
-    monkeypatch.setattr("app.providers.base.time.sleep", lambda n: None)
+    monkeypatch.setattr("time.sleep", lambda n: None)
     html = "<div>NARRATOR</div><div>R</div><div>Reader</div><div>LANGUAGE</div><div>EN</div><div>English</div><div>LENGTH</div><div>01:00</div><div>RELEASED</div><script>ignore</script>"
     fake_urlopen.reply(
         {
@@ -1218,7 +1218,7 @@ def test_apple_and_google_adapters_preserve_detail_fields(fake_urlopen, monkeypa
 def test_apple_full_cast_comes_from_the_matching_structured_product(fake_urlopen, monkeypatch, encoded):
     from app.providers.applebooks import AppleBooks
 
-    monkeypatch.setattr("app.providers.base.time.sleep", lambda n: None)
+    monkeypatch.setattr("time.sleep", lambda n: None)
     product = dict(id="1", attributes=dict(narratorNames="Neil Gaiman, Dennis Boutsikaris & Sarah Jones"))
     data = dict(
         d=[dict(id="other", attributes=dict(narratorNames="Unrelated Reader")), dict(id="1", attributes={}), product]

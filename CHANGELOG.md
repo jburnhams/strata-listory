@@ -2,6 +2,15 @@
 
 Newest first, grouped by day. One entry per change, in the same commit or PR as the change.
 
+## 2026-12-28: strata-python 1.9.1, strata-react 3.24.0 and more of the shared code
+
+- `pyproject.toml`, `uv.lock`: `strata-python>=1.9.1,<2` (was 0.2.29) and every other dependency at its newest release, among them ty 1.5, httpx 0.29, scikit-learn 1.10 and xgboost 3.5 (`ty.rules` follows two renamed rules). `web/`: `strata-react ^3.24.0` (was 2.7.4) and the minor updates.
+- A third-party release now waits 48 hours before it is taken: `exclude-newer` in `pyproject.toml`, `min-release-age` in `web/.npmrc`; our own packages are exempt.
+- `src/app/providers/base.py`: the providers' HTTP client is now `strata_python.http.Http` underneath. What changes: a 429 or an outage is tried three times (a 500 too), a provider that still says 429 is left alone for a minute, and a POST (always a search) is retried only on a 429, no longer on 502/503/504.
+- `src/app/details.py`: cover downloads go through `covers/net.py`, so they share its per-host gap and retries.
+- Web: the Settings page shows strata-react's `SystemPanel` (version, commit, disk space) from `GET /api/system`; errors are strata-react's `Alert`.
+- Left as they were: the ingest pipeline (moving to `strata_python.workflow` needs a database migration and it is due to be replaced by the listens flow), `tasks.web.add_jobs` (its retry would skip this app's clean-up of a failed job's runs and plans), and `fs.py` and `backup.py`, which have no shared counterpart.
+
 ## 2026-12-24: Python 3.13 or later
 
 - `requires-python`, `uv.lock` and the lint and type-check targets now say 3.13, the version CI and the deployments already run.

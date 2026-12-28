@@ -183,20 +183,25 @@ def test_audible_exact_lookup_tries_us_when_the_regional_product_is_a_stub(fake_
     assert "api.audible.co.uk" in fake_urlopen.calls[0]["url"] and "api.audible.com" in fake_urlopen.calls[1]["url"]
 
 
-def test_http_errors_are_reported_clearly(fake_urlopen):
+def test_http_errors_are_reported_clearly(fake_urlopen, no_sleep):
     p = audible.AudibleSearch()
-    fake_urlopen.reply(http_error(500), OSError("down"), http_error(429), http_error(429))
-    for t, msg in (("aaa", "answered 500"), ("bbb", "unreachable"), ("ccc", "answered 429")):
+    fake_urlopen.reply(*(http_error(500),) * 3, *(OSError("down"),) * 3)
+    for t, msg in (("aaa", "answered 500"), ("bbb", "unreachable")):
         with pytest.raises(MatchError, match=msg):
             p.search(t)
-    fake_urlopen.reply(http_error(429), dict(products=[AUDIBLE]))  # a 429 is retried once
+    fake_urlopen.reply(http_error(429), dict(products=[AUDIBLE]))  # a 429 is retried
+    assert p.search("ccc")[0]["asin"] == "B00VVVY0PI"
+    fake_urlopen.reply(http_error(503), http_error(503), dict(products=[AUDIBLE]))  # an outage is retried twice
     assert p.search("ddd")[0]["asin"] == "B00VVVY0PI"
-    fake_urlopen.reply(
-        http_error(503), http_error(503), dict(products=[AUDIBLE]), http_error(503), http_error(503), http_error(503)
-    )  # an outage is retried twice, then reported
-    assert p.search("eee")[0]["asin"] == "B00VVVY0PI"
+    fake_urlopen.reply(*(http_error(503),) * 3)
     with pytest.raises(MatchError, match="answered 503"):
-        p.search("fff")
+        p.search("eee")
+    fake_urlopen.reply(*(http_error(429),) * 3)
+    calls = len(fake_urlopen.calls)
+    for t in ("fff", "ggg"):  # still refused after the retries: the provider is left alone for a while
+        with pytest.raises(MatchError, match="answered 429"):
+            p.search(t)
+    assert len(fake_urlopen.calls) == calls + 3
 
 
 def test_cache_expires_after_a_week(fake_urlopen):
@@ -244,7 +249,7 @@ def test_throttle_spaces_requests(monkeypatch, fake_urlopen):
     fake_urlopen.reply({"a": 1}, {"b": 2})
     h.request("https://x/1")
     h.request("https://x/2")
-    assert slept[0] == 0 and slept[1] == 0.5  # the second request waits out the interval
+    assert slept == [0.5]  # the second request waits out the interval
 
 
 HC_HIT = dict(

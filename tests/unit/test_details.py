@@ -154,10 +154,10 @@ def test_cover_falls_back_to_embedded_art_then_the_audible_url(tmp_path, monkeyp
     assert details.cover(d) is None and urls == ["https://img.example/c.jpg"]
 
 
-def test_download_rules(monkeypatch, fake_urlopen):
+def test_download_rules(monkeypatch, fake_urlopen, no_sleep):
     monkeypatch.setattr(details, "MIN_IMAGE_BYTES", 0)
     assert details._download("http://insecure/x.jpg") is None
-    fake_urlopen.reply(PNG, b"<html>", OSError("down"))
+    fake_urlopen.reply(PNG, b"<html>", *(OSError("down"),) * 4)
     assert (
         details._download("https://x/y.png") == PNG
         and details._download("https://x/y.png") is None
