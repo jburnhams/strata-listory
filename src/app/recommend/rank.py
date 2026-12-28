@@ -18,7 +18,9 @@ from app.identify.textkeys import fold, title_key, title_main
 
 # how much each mark says, as a seed; not_interested only hides the book
 MARK_WEIGHT = {"favourite": 1.5, "like": 1.0, "want": 0.4, "read": 0.3, "okay": 0.2, "dislike": -1.0}
-ROUTE_WEIGHT = {"also": 1.0, "audible": 0.7, "alike": 0.4, "author": 0.6}
+ROUTE_WEIGHT = {"also": 1.0, "audible": 0.8, "alike": 0.4}
+# "readers of that author like this one" names the famous neighbours: most of what has been read, little of what is new
+AUTHOR_WEIGHT = dict(obvious=0.6, explore=0.15)
 ALIKE_FLOOR = 0.55  # cosine below this is what any two English blurbs share
 PRIOR_RATING, PRIOR_COUNT = 4.3, 50
 # The two screens rank the same evidence differently: "obvious" is what has probably been read (known authors, the widely read first),
@@ -141,7 +143,7 @@ def suggest(
         )
         best = max(author_why[author], key=author_why[author].__getitem__, default="")
         for n, row in enumerate(rows):
-            add(row[0], ROUTE_WEIGHT["author"] * s / (1 + n), best, "author")
+            add(row[0], AUTHOR_WEIGHT[style] * s / (1 + n), best, "author")
 
     ranked: list[tuple[float, int]] = []
     for i, s in score.items():
