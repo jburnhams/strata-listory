@@ -24,7 +24,8 @@ BATCH = 32
 
 
 def embedder(cache: Path, url: str, model: str):
-    db = sqlite3.connect(cache)
+    db = sqlite3.connect(cache, timeout=600)
+    db.execute("pragma journal_mode=wal")
     db.execute("create table if not exists vector (hash text primary key, v blob)")
 
     def call(path: str, body: dict | None = None):
@@ -62,7 +63,7 @@ def embedder(cache: Path, url: str, model: str):
                         for i, v in zip(group, row["result"]["vectors"], strict=True)
                     ),
                 )
-            db.commit()
+                db.commit()  # at once: a write left open while waiting on the next job would lock out another run
             say(f"  embedded {start + len(window)}/{len(todo)}")
         return np.stack(
             [
