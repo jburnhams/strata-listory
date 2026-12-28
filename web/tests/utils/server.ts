@@ -330,6 +330,7 @@ export const handlers = [
   http.get('/api/filegroups/files/:id', ({ params }) => HttpResponse.json({ id: Number(params.id), sha256: 'ab'.repeat(32), size: 5e6, duration_s: 3725, codec: 'mp3', channels: 2, sample_rate: 44100, bit_rate: 64000, probe: params.id === '9' ? { format: { tags: { comment: 'unabridged' } } } : null, probe_error: params.id === '9' ? null : 'moov atom not found', locations: [{ path: '/audio/Intro.mp3', gone: false }, { path: '/old/Intro.mp3', gone: true }] })),
   http.get('/api/filegroups/:id', ({ params }) => params.id === '1' ? HttpResponse.json(fgDetail[1]) : params.id === '2' ? HttpResponse.json(fgDetail[2]) : HttpResponse.json({ detail: 'no such group' }, { status: 404 })),
   http.get('/api/health', () => HttpResponse.json({ ok: true, version: '0.1.0' })),
+  http.get('/api/system', () => HttpResponse.json({ version: '0.1.0', commit: null, python: '3.13.0', platform: 'Linux', started_at: '2026-01-01T00:00:00Z', folders: [{ name: 'Data', path: '/disk/data', exists: true, free_bytes: 5e11, total_bytes: 1e12 }], services: [] })),
   http.get('/api/settings', () => HttpResponse.json(mock.settings)),
   http.put('/api/settings', async ({ request }) => {
     const body = (await request.json()) as Partial<Settings>

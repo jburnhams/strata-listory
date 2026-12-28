@@ -1,4 +1,5 @@
 // Typed client for the FastAPI server (src/app/server/app.py). Same-origin.
+import type { SystemInfoLike } from 'strata-react'
 export interface Health { ok: boolean; version: string }
 export interface Settings { data_dir: string; library_dir: string; library_dirs: string[]; backup_dir: string }
 export interface SourceFilesInfo { grouping?: string[]; folder: string; files: string[]; count: number | null; available: boolean }
@@ -46,6 +47,7 @@ const send = (method: string, body: unknown): RequestInit => ({ method, headers:
 
 export const api = {
   health: () => req<Health>('/api/health'),
+  system: () => req<SystemInfoLike>('/api/system'),
   settings: () => req<Settings>('/api/settings'),
   saveSettings: (s: Partial<Omit<Settings, 'library_dirs'>> & { library_dirs?: string[] }) => req<Settings>('/api/settings', send('PUT', s)),
   details: (id: number) => req<BookDetails>(`/api/books/${id}/details`),
