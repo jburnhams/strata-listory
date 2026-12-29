@@ -2,6 +2,10 @@
 
 Newest first, grouped by day. One entry per change, in the same commit or PR as the change.
 
+## 2026-12-29: browser faults are logged
+
+- Takes strata-react 3.24.4 and starts its client log in the web app's `main.tsx`, so errors and slow or failed requests reach the site's collector.
+
 ## 2026-12-28: listening history and recommendations
 
 - "Not interested" on every Tick off and To get list: the book leaves the list and counts slightly against its like.
