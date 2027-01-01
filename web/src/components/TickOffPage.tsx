@@ -29,14 +29,18 @@ function Potential({ marking }: { marking: Marking }) {
 function Want({ marking }: { marking: Marking }) {
   // fetched when the tab opens and left alone while ticking, so rows do not jump away under the pointer
   const load = useLoad({ queryKey: ['taste', 'want'], queryFn: recommendApi.want, staleTime: 0, gcTime: 0 })
+  const visible = (b: RecBook) => {
+    if (marking.load.status !== 'ready') return true
+    return wanted(marking.marks)(b) && marking.marks.some(m => m.mark !== 'favourite' && same(m, bookTarget(b)))
+  }
   return (
-    <DataView state={load} isEmpty={d => !d.some(wanted(marking.marks))} skeleton={skeleton} empty={<EmptyState title="No want books">Books marked to get or queued to listen to appear here.</EmptyState>}>
-      {d => <TickList books={d} marking={marking} showAuthor />}
+    <DataView state={load} isEmpty={d => !d.some(visible)} skeleton={skeleton} empty={<EmptyState title="No want books">Books marked to get or queued to listen to appear here.</EmptyState>}>
+      {d => <TickList books={d} marking={marking} showAuthor wantMode="unwant" filter={visible} />}
     </DataView>
   )
 }
 
-function TickRow({ b, marking, showAuthor }: { b: RecBook; marking: Marking; showAuthor: boolean }) {
+function TickRow({ b, marking, showAuthor, wantMode = 'want' }: { b: RecBook; marking: Marking; showAuthor: boolean; wantMode?: 'want' | 'unwant' }) {
   const [open, setOpen] = useState(false)
   const t = bookTarget(b)
   const verdict = marking.marks.find(m => m.mark !== 'favourite' && same(m, t))?.mark
@@ -49,6 +53,19 @@ function TickRow({ b, marking, showAuthor }: { b: RecBook; marking: Marking; sho
         <span className="flex gap-1">
           <Toggle target={t} name="like" label="Like" {...marking} />
           <Toggle target={t} name="dislike" label="Dislike" {...marking} />
+          {wantMode === 'unwant' ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={marking.load.status !== 'ready' || verdict !== 'want'}
+              aria-label={`Unwant: ${t.title}`}
+              onClick={() => marking.mark(t, 'want', false)}
+            >
+              Unwant
+            </Button>
+          ) : (
+            <Toggle target={t} name="want" label="Want" {...marking} />
+          )}
           <Toggle target={t} name="not_interested" label="Not interested" {...marking} />
         </span>
       </div>
@@ -58,11 +75,11 @@ function TickRow({ b, marking, showAuthor }: { b: RecBook; marking: Marking; sho
 }
 
 /** One line a book, for ticking through a list quickly: a tick is "read", the rest only when there is something to say. */
-function TickList({ books, marking, showAuthor = false }: { books: RecBook[]; marking: Marking; showAuthor?: boolean }) {
+function TickList({ books, marking, showAuthor = false, wantMode = 'want', filter }: { books: RecBook[]; marking: Marking; showAuthor?: boolean; wantMode?: 'want' | 'unwant'; filter?: (b: RecBook) => boolean }) {
   return (
     <ul className="space-y-1">
-      {books.filter(wanted(marking.marks)).map(b => (
-        <TickRow key={`${b.title_key}:${b.author_key}`} b={b} marking={marking} showAuthor={showAuthor} />
+      {books.filter(filter ?? wanted(marking.marks)).map(b => (
+        <TickRow key={`${b.title_key}:${b.author_key}`} b={b} marking={marking} showAuthor={showAuthor} wantMode={wantMode} />
       ))}
     </ul>
   )

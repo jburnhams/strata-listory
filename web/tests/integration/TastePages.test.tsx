@@ -358,6 +358,24 @@ it('renders multiple audio copies without group links when group_id is null', as
   expect(screen.getByRole('link', { name: 'Copy B' })).toBeInTheDocument()
 })
 
+it('toggles Want on non-Want Tick off lists alongside Like, Dislike, and Not interested', async () => {
+  const posted = serve()
+  const { user } = setup(<TickOffPage />, { route: '/tick-off?tab=potential' })
+  const wantBtn = await screen.findByRole('button', { name: 'Want: Salt Roads' })
+  await waitFor(() => expect(wantBtn).toBeEnabled())
+  expect(screen.getByRole('button', { name: 'Like: Salt Roads' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Dislike: Salt Roads' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Not interested: Salt Roads' })).toBeInTheDocument()
+  await user.click(wantBtn)
+  await waitFor(() => expect(wantBtn).toHaveAttribute('aria-pressed', 'true'))
+  await user.click(wantBtn)
+  await waitFor(() => expect(wantBtn).toHaveAttribute('aria-pressed', 'false'))
+  expect(posted).toEqual([
+    expect.objectContaining({ mark: 'want', on: true, title_key: 'salt roads' }),
+    expect.objectContaining({ mark: 'want', on: false, title_key: 'salt roads' }),
+  ])
+})
+
 it('shows want books unchecked, ticks them read, expands details, and shows empty state when turned down', async () => {
   const posted = serve()
   server.use(
@@ -368,11 +386,31 @@ it('shows want books unchecked, ticks them read, expands details, and shows empt
   const { user } = setup(<TickOffPage />, { route: '/tick-off?tab=want' })
   const box = await screen.findByRole('checkbox', { name: 'Salt Roads (Tides #2) by Mara Quill' })
   expect(box).not.toBeChecked()
+  const unwantBtn = screen.getByRole('button', { name: 'Unwant: Salt Roads' })
+  expect(unwantBtn).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Want: Salt Roads' })).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Salt Roads (Tides #2) by Mara Quill' }))
   expect(await screen.findByText('A gripping mystery on the salt flats.')).toBeInTheDocument()
   await user.click(box)
   await waitFor(() => expect(posted).toEqual([expect.objectContaining({ mark: 'read', on: true })]))
+  expect(box).toBeInTheDocument()
+  expect(unwantBtn).toBeDisabled()
 
   await user.click(screen.getByRole('button', { name: 'Not interested: Salt Roads' }))
   expect(await screen.findByText('No want books')).toBeInTheDocument()
+})
+
+it('removes a book from the Want tab via Unwant', async () => {
+  const posted = serve()
+  server.use(
+    http.get('/api/recommend/marks', () => HttpResponse.json([
+      { id: 1, subject: 'book', title_key: 'salt roads', author_key: 'mara quill', mark: 'want', title: 'Salt Roads', author: 'Mara Quill', asin: 'B0AAAAAAA1' },
+    ])),
+  )
+  const { user } = setup(<TickOffPage />, { route: '/tick-off?tab=want' })
+  const unwantBtn = await screen.findByRole('button', { name: 'Unwant: Salt Roads' })
+  await waitFor(() => expect(unwantBtn).toBeEnabled())
+  await user.click(unwantBtn)
+  expect(await screen.findByText('No want books')).toBeInTheDocument()
+  expect(posted).toEqual([expect.objectContaining({ mark: 'want', on: false, title_key: 'salt roads' })])
 })
