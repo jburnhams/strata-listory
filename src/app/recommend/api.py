@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app import settings
-from app.identify.textkeys import people, person_key
+from app.identify.textkeys import people, person_key, title_main
 from app.recommend import audiblesims, marks, rank
 from app.store.api import get_session
 
@@ -47,6 +47,13 @@ def on_shelf(s: Session, db: sqlite3.Connection) -> tuple[set[rank.Key], set[int
     return keys, ids
 
 
+def audible_db() -> sqlite3.Connection | None:
+    path = Path(os.fspath(settings.data_dir())) / "audible" / "audible.sqlite"
+    if not path.exists():
+        return None
+    return rank.connect(str(path))
+
+
 def sims_store() -> audiblesims.Sims:
     return audiblesims.Sims(folder() / "sims.sqlite")
 
@@ -55,7 +62,7 @@ class MarkIn(BaseModel):
     subject: Literal["book", "author"]
     title_key: str = ""
     author_key: str
-    mark: Literal["favourite", "read", "like", "okay", "dislike", "not_interested", "want"]
+    mark: Literal["favourite", "read", "like", "okay", "dislike", "not_interested", "want", "potential"]
     on: bool = True
     title: str = ""
     author: str = ""
@@ -150,6 +157,134 @@ def shelf_to_rate(limit: int = 40, s: Session = Depends(get_session)) -> dict:
     out = [rank.card(db, i) for i in waiting[: min(max(limit, 1), 200)]]
     db.close()
     return dict(books=out, total=len(waiting))
+
+
+def _resolve_card(
+    db: sqlite3.Connection, title_key: str, author_key: str, title: str = "", asin: str = ""
+) -> tuple[dict, int] | None:
+    """Look up a book in `recs.sqlite` by `(title_key, author_key)`, then `title`, then `asin`. Returns `(card, sort_weight)`."""
+    found = rank.book_id(db, (title_key, author_key))
+    if found is None and title and author_key:
+        found = rank.find(db, title, author_key)
+    if found is None and asin:
+        row = db.execute("select id from book where asin = ?", (asin,)).fetchone()
+        found = row[0] if row else None
+    if found is None:
+        return None
+    row = db.execute("select likers + ratings from book where id = ?", (found,)).fetchone()
+    return rank.card(db, found), int(row[0] or 0) if row else 0
+
+
+@router.get("/potential")
+def potential(s: Session = Depends(get_session)) -> list[dict]:
+    """Books marked potential (zero weight, not listened), widely read first then by title."""
+    rows = [m for m in marks.active(s) if m.subject == "book" and m.mark == "potential"]
+    if not rows:
+        return []
+    recs_path = folder() / "recs.sqlite"
+    db = index() if recs_path.exists() else None
+    out: list[tuple[int, str, dict]] = []
+    try:
+        for m in rows:
+            resolved = _resolve_card(db, m.title_key, m.author_key, m.title, m.asin) if db is not None else None
+            if resolved is not None:
+                card, weight = resolved
+                # Keep the TasteMark keys so UI toggles always hit this exact row.
+                card["title_key"] = m.title_key
+                card["author_key"] = m.author_key
+            else:
+                card = dict(
+                    id=-m.id,
+                    asin=m.asin,
+                    region="uk",
+                    title=m.title or m.title_key,
+                    title_key=m.title_key,
+                    author_key=m.author_key,
+                    authors=[m.author] if m.author else [],
+                    series="",
+                    series_pos="",
+                    rating=0.0,
+                    ratings=0,
+                    theme="",
+                )
+                weight = 0
+            out.append((weight, str(card["title"]).lower(), card))
+    finally:
+        if db is not None:
+            db.close()
+    out.sort(key=lambda x: (-x[0], x[1]))
+    return [item[2] for item in out]
+
+
+@router.get("/book")
+def book_detail(
+    title_key: str,
+    author_key: str,
+    asin: str = "",
+    s: Session = Depends(get_session),
+) -> dict:
+    """Book details for expanding a row in Tick off: cover, synopsis, Audible metadata, and any local audio copies."""
+    card: dict | None = None
+    if (folder() / "recs.sqlite").exists():
+        with closing(index()) as db:
+            resolved = _resolve_card(db, title_key, author_key, asin=asin)
+            if resolved is not None:
+                card = resolved[0]
+    resolved_asin = (card or {}).get("asin") or asin
+    region = (card or {}).get("region") or ""
+    alt_title_keys = {title_main(card["title"])} if card and card.get("title") else set()
+    owned = marks.book_copies(s, title_key, author_key, asin=resolved_asin, alt_title_keys=alt_title_keys)
+    if not resolved_asin and owned["fallback_asins"]:
+        resolved_asin = owned["fallback_asins"][0]
+    aud_detail: dict | None = None
+    if resolved_asin:
+        aud = audible_db()
+        if aud is not None:
+            with closing(aud):
+                aud_detail = rank.audible_detail(aud, resolved_asin, region)
+    tm_row = None
+    if card is None and not owned["copies"]:
+        tm_row = next(
+            (
+                m
+                for m in marks.active(s)
+                if m.subject == "book" and m.title_key == title_key and m.author_key == author_key
+            ),
+            None,
+        )
+    fallback_title = (
+        (card or {}).get("title")
+        or (tm_row.title if tm_row else "")
+        or (owned["copies"][0]["label"] if owned["copies"] else title_key)
+    )
+    fallback_authors = (card or {}).get("authors") or ([tm_row.author] if tm_row and tm_row.author else [])
+    cover_url = owned["cover_url"] or (aud_detail["cover_url"] if aud_detail else "")
+    if aud_detail and aud_detail["synopsis"]:
+        synopsis = aud_detail["synopsis"]
+        synopsis_source = "Audible"
+    else:
+        synopsis = owned["synopsis"]
+        synopsis_source = owned["synopsis_source"]
+    return dict(
+        title=fallback_title,
+        subtitle=aud_detail["subtitle"] if aud_detail else "",
+        authors=fallback_authors,
+        narrators=aud_detail["narrators"] if aud_detail else [],
+        series=(card or {}).get("series") or "",
+        series_pos=(card or {}).get("series_pos") or "",
+        release_date=aud_detail["release_date"] if aud_detail else "",
+        publisher=aud_detail["publisher"] if aud_detail else "",
+        runtime_minutes=aud_detail["runtime_minutes"] if aud_detail else None,
+        rating=(card or {}).get("rating") or 0.0,
+        ratings=(card or {}).get("ratings") or 0,
+        theme=(card or {}).get("theme") or "",
+        asin=resolved_asin,
+        region=(aud_detail or {}).get("region") or region or "uk",
+        cover_url=cover_url,
+        synopsis=synopsis,
+        synopsis_source=synopsis_source,
+        copies=owned["copies"],
+    )
 
 
 @router.get("/to-get")

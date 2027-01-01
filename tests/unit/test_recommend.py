@@ -337,3 +337,90 @@ def test_the_list_to_get_drops_what_the_library_holds_and_the_authors_list_inclu
         api.marks, "shelf", lambda s: [(("glass orchard", "ines varga"), "Glass Orchard", "Ines Varga")]
     )
     assert [b["title"] for a in api.to_get_by_authors(s=s) for b in a["books"]] == ["Glass Harvest"]
+
+
+def test_potential_mark_has_zero_weight_and_hides_the_book_from_suggestions(recs):
+    assert rank.MARK_WEIGHT["potential"] == 0.0
+    potential = rank.Mark("book", "salt roads", "mara quill", "potential")
+    assert rank.suggest(recs, [potential], {}, set(), set()) == []
+    also_potential = rank.Mark("book", "glass orchard", "ines varga", "potential")
+    assert all(b["title"] != "Glass Orchard" for b in rank.suggest(recs, [SALT, also_potential], {}, set(), set()))
+
+
+def test_audible_detail_handles_plain_and_compressed_rows_and_fallbacks():
+    import zlib
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute(
+        "create table product (asin text, region text, subtitle text, runtime_min integer, release_date text, publisher text, raw)"
+    )
+    plain = dict(
+        product_images={"500": "https://img/500.jpg"},
+        publisher_summary="<p>About &amp; more</p>",
+        subtitle="A Sub",
+        narrators=[{"name": "Ada Penn"}, "Tom Vale"],
+        runtime_length_min=420,
+        release_date="2020-05-01",
+        publisher_name="Pub Co",
+    )
+    comp = dict(
+        product_images={"100": "https://img/100.jpg", "900": "https://img/900.jpg"},
+        merchandising_summary="<div>Fallback <b>text</b></div>",
+    )
+    other = dict(product_images={"alt": "https://img/alt.jpg"})
+    db.execute("insert into product values (?,?,?,?,?,?,?)", ("A1", "uk", "", 0, "", "", json.dumps(plain)))
+    db.execute(
+        "insert into product values (?,?,?,?,?,?,?)",
+        ("A2", "us", "Row Sub", 300, "2019-01-01", "Row Pub", zlib.compress(json.dumps(comp).encode())),
+    )
+    db.execute("insert into product values (?,?,?,?,?,?,?)", ("A3", "uk", "", 0, "", "", json.dumps(other)))
+    db.execute("insert into product values (?,?,?,?,?,?,?)", ("A4", "us", "", 0, "", "", None))
+    assert rank.audible_detail(db, "") is None
+    assert rank.audible_detail(db, "MISSING", "uk") is None
+    d1 = rank.audible_detail(db, "A1", "uk")
+    assert d1 == dict(
+        cover_url="https://img/500.jpg",
+        synopsis="About & more",
+        subtitle="A Sub",
+        narrators=["Ada Penn", "Tom Vale"],
+        runtime_minutes=420,
+        release_date="2020-05-01",
+        publisher="Pub Co",
+        region="uk",
+    )
+    # Falls back to US when UK is absent; reads compressed raw and picks highest numeric image key
+    d2 = rank.audible_detail(db, "A2", "uk")
+    assert d2 is not None
+    assert d2["cover_url"] == "https://img/900.jpg"
+    assert d2["synopsis"] == "Fallback text"
+    assert d2["subtitle"] == "Row Sub"
+    assert d2["runtime_minutes"] == 300
+    assert d2["release_date"] == "2019-01-01"
+    assert d2["publisher"] == "Row Pub"
+    assert d2["region"] == "us"
+    assert rank.audible_detail(db, "A3")["cover_url"] == "https://img/alt.jpg"
+    d4 = rank.audible_detail(db, "A4")
+    assert d4 is not None and d4["cover_url"] == "" and d4["synopsis"] == "" and d4["runtime_minutes"] is None
+
+
+def test_potential_endpoint_merges_indexed_and_unindexed_marks_sorted_by_weight(recs, monkeypatch):
+    def mark(mid, tk, ak, title, author, asin="", name="potential"):
+        return SimpleNamespace(
+            id=mid, subject="book", title_key=tk, author_key=ak, mark=name, title=title, author=author, asin=asin
+        )
+
+    rows = [
+        mark(1, "unindexed beta", "jane doe", "Beta Book", "Jane Doe", "X1"),
+        mark(2, "salt roads", "mara quill", "Salt Roads (Custom)", "Mara Quill", ""),
+        mark(3, "unindexed alpha", "jane doe", "Alpha Book", "Jane Doe", ""),
+        mark(4, "glass orchard", "ines varga", "Glass Orchard", "Ines Varga", "", name="want"),
+    ]
+    monkeypatch.setattr(api, "index", lambda: rank.connect(recs.execute("pragma database_list").fetchone()[2]))
+    monkeypatch.setattr(api.marks, "active", lambda s: rows)
+    monkeypatch.setattr(api, "folder", lambda: api.Path(recs.execute("pragma database_list").fetchone()[2]).parent)
+    out = api.potential(cast(Session, None))
+    assert [b["title"] for b in out] == ["Salt Roads", "Alpha Book", "Beta Book"]
+    assert out[0]["title_key"] == "salt roads" and out[0]["author_key"] == "mara quill"
+    assert out[1]["id"] == -3 and out[1]["authors"] == ["Jane Doe"]
+    assert out[2]["id"] == -1 and out[2]["asin"] == "X1"

@@ -1,17 +1,22 @@
 // What the Tick off and Discover pages share: the marks, the buttons that change them and a book's card.
+import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Button, Skeleton, Status, format, toast, useLoad } from 'strata-react'
-import { recommendApi, type RecBook, type Suggested, type TasteMark, type TasteMarkName, type TasteTarget } from '../api'
+import { Link } from 'react-router'
+import { Button, DataView, Skeleton, Status, format, toast, useLoad } from 'strata-react'
+import { recommendApi, withBase, type RecBook, type Suggested, type TasteMark, type TasteMarkName, type TasteTarget } from '../api'
+import { hours } from './ListensPage'
 import { Card } from './ui'
 
 export const VERDICTS: [TasteMarkName, string][] = [['read', 'Read'], ['like', 'Like'], ['okay', 'Okay'], ['dislike', 'Dislike'], ['want', 'To get'], ['not_interested', 'Not interested']]
-export const LABEL: Record<TasteMarkName, string> = { favourite: 'Favourite', read: 'Read', like: 'Liked', okay: 'Okay', dislike: 'Disliked', want: 'To get', not_interested: 'Not interested' }
+export const LABEL: Record<TasteMarkName, string> = { favourite: 'Favourite', read: 'Read', like: 'Liked', okay: 'Okay', dislike: 'Disliked', want: 'To get', not_interested: 'Not interested', potential: 'Potential' }
+export const UNREAD_MARKS: ReadonlySet<TasteMarkName> = new Set(['want', 'not_interested', 'potential'])
 const ROUTE: Record<string, string> = { also: 'readers who liked it liked this', audible: 'Audible listeners also chose this', alike: 'similar description', author: 'readers of that author like this one' }
+const fileDuration = (s: number | null) => s == null ? '' : s >= 60 ? hours(Math.round(s / 60)) : `${Math.round(s)}s`
 
 export const bookTarget = (b: RecBook): TasteTarget => ({ subject: 'book', title_key: b.title_key, author_key: b.author_key, title: b.title, author: b.authors[0] ?? '', asin: b.asin })
 export const authorTarget = (author_key: string, name: string): TasteTarget => ({ subject: 'author', title_key: '', author_key, title: '', author: name, asin: '' })
 export const same = (m: TasteMark, t: TasteTarget) => m.subject === t.subject && m.title_key === t.title_key && m.author_key === t.author_key
-export const storeLink = (b: RecBook) => `https://www.audible.${b.region === 'us' ? 'com' : 'co.uk'}/pd/${b.asin}`
+export const storeLink = (b: { asin: string; region: string }) => `https://www.audible.${b.region === 'us' ? 'com' : 'co.uk'}/pd/${b.asin}`
 
 const useMarksLoad = () => useLoad({ queryKey: ['taste', 'marks'], queryFn: recommendApi.marks })
 export type Marking = { marks: TasteMark[]; load: ReturnType<typeof useMarksLoad>; mark: (t: TasteTarget, m: TasteMarkName, on: boolean) => void }
@@ -40,12 +45,101 @@ export function Toggle({ target, name, label, marks, load, mark }: { target: Tas
   return <Button size="sm" variant={on ? 'default' : 'outline'} disabled={load.status !== 'ready'} aria-pressed={on} aria-label={`${label}: ${target.title || target.author}`} onClick={() => mark(target, name, !on)}>{label}</Button>
 }
 
-export function BookCard({ book, marking }: { book: RecBook | Suggested; marking: Marking }) {
+export function BookDetailsPanel({ target }: { target: TasteTarget }) {
+  const load = useLoad({
+    queryKey: ['taste', 'book', target.title_key, target.author_key, target.asin],
+    queryFn: () => recommendApi.book(target.title_key, target.author_key, target.asin),
+  })
+  return (
+    <div className="mt-2 rounded-control border border-border bg-card p-3">
+      <DataView state={load} isEmpty={() => false} skeleton={<Skeleton className="h-24 w-full" />} empty={null}>
+        {d => (
+          <div className="space-y-3">
+            <div className="flex flex-wrap gap-3 sm:flex-nowrap">
+              {d.cover_url && (
+                <img
+                  src={d.cover_url.startsWith('/') ? withBase(d.cover_url) : d.cover_url}
+                  alt={`Cover of ${d.title}`}
+                  className="h-28 w-28 shrink-0 rounded-control object-cover"
+                />
+              )}
+              <div className="min-w-0 flex-1 space-y-1.5">
+                {d.subtitle && <p className="type-body-sm text-muted-foreground">{d.subtitle}</p>}
+                <p className="type-caption text-muted-foreground">
+                  {[
+                    d.authors.join(', '),
+                    d.narrators.length ? `Narrated by ${d.narrators.join(', ')}` : '',
+                    d.series ? `${d.series}${d.series_pos ? ` #${d.series_pos}` : ''}` : '',
+                    d.release_date ? d.release_date.slice(0, 4) : '',
+                    d.publisher,
+                    d.runtime_minutes ? hours(d.runtime_minutes) : '',
+                    d.rating ? `${d.rating.toFixed(1)}★ (${d.ratings.toLocaleString()})` : '',
+                    d.theme,
+                  ].filter(Boolean).join(' · ')}
+                  {d.asin && (
+                    <>
+                      {' · '}
+                      <a className="underline" href={storeLink(d)} target="_blank" rel="noreferrer">Audible</a>
+                    </>
+                  )}
+                </p>
+                {d.synopsis
+                  ? <p className="whitespace-pre-line type-body-sm">{d.synopsis}</p>
+                  : <p className="type-caption text-muted-foreground">No synopsis available.</p>}
+              </div>
+            </div>
+            {d.copies.length > 0 && (
+              <div className="space-y-2 border-t border-border pt-2">
+                <h3 className="type-label text-muted-foreground">{d.copies.length > 1 ? 'Your audio copies' : 'Your audio copy'}</h3>
+                {d.copies.map(c => (
+                  <div key={c.listen_id} className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 type-body-sm">
+                      <Link className="underline" to={`/listens/${c.listen_id}`}>{c.label}</Link>
+                      <Status tone="info">{c.status}</Status>
+                      <span className="text-muted-foreground">
+                        {[hours(c.minutes), format.count(c.file_count, 'file'), format.bytes(c.total_bytes)].filter(Boolean).join(' · ')}
+                      </span>
+                    </div>
+                    {c.folder && (
+                      <p className="type-caption text-muted-foreground break-all">
+                        {c.group_id != null ? <Link className="underline" to={`/files?group=${c.group_id}`}>{c.folder}</Link> : c.folder}
+                      </p>
+                    )}
+                    {c.files.length > 0 && (
+                      <ul className="max-h-48 space-y-0.5 overflow-y-auto type-caption text-muted-foreground">
+                        {c.files.map((f, idx) => (
+                          <li key={`${c.listen_id}-${idx}`} className="break-all">
+                            {[f.name, fileDuration(f.duration_s), format.bytes(f.bytes), f.codec].filter(Boolean).join(' · ')}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {c.files_truncated && (
+                      <p className="type-caption text-muted-foreground">Showing first {c.files.length} of {c.file_count} files</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </DataView>
+    </div>
+  )
+}
+
+export function BookCard({ book, marking, expandable = false }: { book: RecBook | Suggested; marking: Marking; expandable?: boolean }) {
+  const [open, setOpen] = useState(false)
   const target = bookTarget(book)
   const s = 'because' in book ? book : null
   return (
     <Card>
-      <p><a className="underline" href={storeLink(book)} target="_blank" rel="noreferrer">{book.title}</a> <span className="text-muted-foreground">by {book.authors.join(', ')}</span></p>
+      <p>
+        {expandable
+          ? <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)} className="text-left underline">{book.title}</button>
+          : <a className="underline" href={storeLink(book)} target="_blank" rel="noreferrer">{book.title}</a>}{' '}
+        <span className="text-muted-foreground">by {book.authors.join(', ')}</span>
+      </p>
       <p className="type-caption text-muted-foreground">{[book.series && `${book.series}${book.series_pos ? ` #${book.series_pos}` : ''}`, book.rating ? `${book.rating.toFixed(1)} from ${format.count(book.ratings, 'rating')}` : '', book.theme].filter(Boolean).join(' · ')}</p>
       {s?.start_with && <p className="type-body-sm"><Status tone="info">{`Start with ${s.start_with}`}</Status></p>}
       {s && s.because.length > 0 && <p className="type-body-sm">{s.because.map(b => `${b.seed}: ${b.routes.map(r => ROUTE[r] ?? r).join(', ')}`).join('. ')}</p>}
@@ -54,6 +148,7 @@ export function BookCard({ book, marking }: { book: RecBook | Suggested; marking
         <Toggle target={target} name="favourite" label="Favourite" {...marking} />
         <Toggle target={authorTarget(book.author_key, book.authors[0] ?? '')} name="favourite" label="Favourite author" {...marking} />
       </div>
+      {expandable && open && <BookDetailsPanel target={target} />}
     </Card>
   )
 }

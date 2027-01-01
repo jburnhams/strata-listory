@@ -4,7 +4,17 @@ import pytest
 from sqlalchemy import select
 
 from app.recommend import marks
-from app.store.models import TasteMark
+from app.store.models import (
+    Listen,
+    ListenChoice,
+    ListenPart,
+    PartFile,
+    PartFilegroup,
+    PartFilegroupMember,
+    PartFileLocation,
+    Run,
+    TasteMark,
+)
 
 
 @pytest.fixture
@@ -44,3 +54,88 @@ def test_a_stale_removal_leaves_the_newer_mark(s):
         s, subject="book", title_key="salt roads", author_key="mara quill", mark="like", on=False, row_id=old
     )
     assert [m.mark for m in marks.active(s)] == ["like"]
+
+
+def test_potential_mark_passes_constraint_and_is_replaced_by_read_verdict(s):
+    put(s, "potential")
+    assert [m.mark for m in marks.active(s)] == ["potential"]
+    put(s, "read")
+    assert [m.mark for m in marks.active(s)] == ["read"]
+    put(s, "potential")
+    assert [m.mark for m in marks.active(s)] == ["potential"]
+    put(s, "like")
+    assert [m.mark for m in marks.active(s)] == ["like"]
+    put(s, "potential")
+    put(s, "not_interested")
+    assert [m.mark for m in marks.active(s)] == ["not_interested"]
+
+
+def test_book_copies_returns_cover_files_and_does_not_double_count_duplicate_copies(s):
+    run = Run(id="a" * 32, kind="ingest")
+    listen = Listen(kind="book", label="Salt Roads", status="identified")
+    s.add_all([run, listen])
+    s.flush()
+    s.add_all(
+        [
+            ListenChoice(listen_id=listen.id, field="title", value="Salt Roads"),
+            ListenChoice(listen_id=listen.id, field="author", value="Mara Quill"),
+            ListenChoice(listen_id=listen.id, field="cover", value={"image_id": 1, "sha256": "b" * 64}),
+        ]
+    )
+    pf1 = PartFile(sha256=b"\x01" * 32, size=1000, duration_s=120.0, codec="mp3")
+    pf2 = PartFile(sha256=b"\x02" * 32, size=2000, duration_s=180.0, codec="mp3")
+    pf_dup = PartFile(sha256=b"\x03" * 32, size=9999, duration_s=999.0, codec="mp3")
+    s.add_all([pf1, pf2, pf_dup])
+    s.flush()
+    s.add_all(
+        [
+            PartFileLocation(file_id=pf1.id, path="/audio/Salt Roads/01.mp3", size=1000, mtime_ns=1),
+            PartFileLocation(file_id=pf1.id, path="/home/u/audio-local/Salt Roads/01.mp3", size=1000, mtime_ns=1),
+            PartFileLocation(file_id=pf2.id, path="/audio/Salt Roads/02.mp3", size=2000, mtime_ns=1),
+            PartFileLocation(file_id=pf_dup.id, path="/audio-dup/Salt Roads/01.mp3", size=9999, mtime_ns=1),
+        ]
+    )
+    g1 = PartFilegroup(run_id=run.id, kind="book", label="Salt Roads", path="/audio-local/Salt Roads")
+    g2 = PartFilegroup(run_id=run.id, kind="book", label="Salt Roads dup", path="/audio-dup/Salt Roads")
+    s.add_all([g1, g2])
+    s.flush()
+    s.add_all(
+        [
+            PartFilegroupMember(group_id=g1.id, ordinal=1, file_id=pf1.id),
+            PartFilegroupMember(group_id=g1.id, ordinal=2, file_id=pf2.id),
+            PartFilegroupMember(group_id=g2.id, ordinal=1, file_id=pf_dup.id),
+            ListenPart(
+                listen_id=listen.id,
+                role="input",
+                filegroup_id=g1.id,
+                ordinal=1,
+                detail={"path": "/audio-local/Salt Roads", "relation": "copy"},
+            ),
+            ListenPart(
+                listen_id=listen.id,
+                role="input",
+                filegroup_id=g2.id,
+                ordinal=2,
+                detail={"path": "/audio-dup/Salt Roads", "relation": "copy"},
+            ),
+        ]
+    )
+    s.commit()
+
+    out = marks.book_copies(s, "salt roads", "mara quill")
+    assert "/covers/thumbs/" in out["cover_url"] and ("b" * 64) in out["cover_url"]
+    assert len(out["copies"]) == 1
+    copy = out["copies"][0]
+    assert copy["listen_id"] == listen.id
+    assert copy["file_count"] == 2
+    assert copy["total_bytes"] == 3000
+    assert copy["duration_seconds"] == 300
+    assert copy["minutes"] == 5
+    assert copy["folder"] == "/audio-local/Salt Roads"
+    assert copy["group_id"] == g1.id
+    assert copy["files_truncated"] is False
+    assert [f["name"] for f in copy["files"]] == ["01.mp3", "02.mp3"]
+    assert copy["files"][0]["path"] == "/home/u/audio-local/Salt Roads/01.mp3"
+
+    # Non-matching book returns empty copies
+    assert marks.book_copies(s, "no such book", "nobody")["copies"] == []

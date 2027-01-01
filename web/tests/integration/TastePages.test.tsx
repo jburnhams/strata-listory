@@ -10,6 +10,20 @@ import { server } from '../utils/server'
 
 const book = { id: 1, asin: 'B0AAAAAAA1', region: 'uk', title: 'Salt Roads', title_key: 'salt roads', author_key: 'mara quill', authors: ['Mara Quill'], series: 'Tides', series_pos: '2', rating: 4.5, ratings: 900, theme: 'Crime' }
 const suggested = { ...book, score: 1.2, start_with: 'Glass Orchard', because: [{ seed: 'The Orchard', routes: ['also', 'alike'] }] }
+const ownedDetail = {
+  title: 'Salt Roads', subtitle: 'Book Two', authors: ['Mara Quill'], narrators: ['Ada Penn'], series: 'Tides', series_pos: '2',
+  release_date: '2022-05-01', publisher: 'Tide Press', runtime_minutes: 620, rating: 4.5, ratings: 900, theme: 'Crime',
+  asin: 'B0AAAAAAA1', region: 'uk', cover_url: '/api/files/sig1/covers/thumbs/abc-480.jpg',
+  synopsis: 'A gripping mystery on the salt flats.', synopsis_source: 'Audible',
+  copies: [{
+    listen_id: 42, label: 'Salt Roads', status: 'identified', minutes: 615, duration_seconds: 36900, total_bytes: 250_000_000,
+    file_count: 2, group_id: 7, folder: '/audio/Mara Quill/Salt Roads', files_truncated: true,
+    files: [
+      { name: '01 - Intro.mp3', path: '/audio/Mara Quill/Salt Roads/01 - Intro.mp3', bytes: 1_500_000, duration_s: 45, codec: 'mp3' },
+      { name: '02 - Chapter 1.mp3', path: '/audio/Mara Quill/Salt Roads/02 - Chapter 1.mp3', bytes: 248_500_000, duration_s: 36855, codec: 'mp3' },
+    ],
+  }],
+}
 
 function serve() {
   let marks: TasteMark[] = []
@@ -23,6 +37,8 @@ function serve() {
       return HttpResponse.json(marks)
     }),
     http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: [suggested], seeds: 1 })),
+    http.get('/api/recommend/potential', () => HttpResponse.json([book])),
+    http.get('/api/recommend/book', () => HttpResponse.json(ownedDetail)),
     http.get('/api/recommend/to-get/authors', () => HttpResponse.json([{ author_key: 'mara quill', name: 'Mara Quill', books: [book] }])),
     http.get('/api/recommend/to-get', () => HttpResponse.json(marks.some(m => m.mark === 'want') ? [book] : [])),
     http.get('/api/recommend/shelf', () => HttpResponse.json({ books: [book], total: 1 })),
@@ -168,4 +184,98 @@ it('takes a book turned down off the list to tick', async () => {
   await user.click(no)
   await waitFor(() => expect(screen.queryByRole('checkbox', { name: /Salt Roads/ })).not.toBeInTheDocument())
   expect(posted).toEqual([expect.objectContaining({ mark: 'not_interested', on: true })])
+})
+
+it('shows potential books unchecked, does not count them as read, and shows them in History', async () => {
+  const posted = serve()
+  server.use(
+    http.get('/api/recommend/marks', () => HttpResponse.json([
+      { id: 1, subject: 'book', title_key: 'salt roads', author_key: 'mara quill', mark: 'potential', title: 'Salt Roads', author: 'Mara Quill', asin: 'B0AAAAAAA1' },
+    ])),
+  )
+  const { user } = setup(<TickOffPage />, { route: '/tick-off?tab=potential' })
+  const box = await screen.findByRole('checkbox', { name: 'Salt Roads (Tides #2) by Mara Quill' })
+  expect(box).not.toBeChecked()
+  expect(screen.queryByText(/mark so far/)).not.toBeInTheDocument()
+  await user.click(box)
+  await waitFor(() => expect(posted).toEqual([expect.objectContaining({ mark: 'read', on: true })]))
+  await user.click(screen.getByRole('tab', { name: 'History' }))
+  expect(await screen.findByText('Potential')).toBeInTheDocument()
+})
+
+it('shows empty state on Potential tab when books are turned down', async () => {
+  serve()
+  server.use(
+    http.get('/api/recommend/marks', () => HttpResponse.json([
+      { id: 1, subject: 'book', title_key: 'salt roads', author_key: 'mara quill', mark: 'not_interested', title: 'Salt Roads', author: 'Mara Quill', asin: 'B0AAAAAAA1' },
+    ])),
+  )
+  setup(<TickOffPage />, { route: '/tick-off?tab=potential' })
+  expect(await screen.findByText('No potential books')).toBeInTheDocument()
+})
+
+it('expands book details with local cover, synopsis, and audio copy metadata in Probably read and Potential', async () => {
+  serve()
+  const { user } = setup(<TickOffPage />)
+  const titleBtn = await screen.findByRole('button', { name: 'Salt Roads (Tides #2) by Mara Quill' })
+  await user.click(titleBtn)
+  expect(await screen.findByText('A gripping mystery on the salt flats.')).toBeInTheDocument()
+  expect(screen.getByRole('img', { name: 'Cover of Salt Roads' })).toHaveAttribute('src', expect.stringContaining('/api/files/sig1/covers/thumbs/abc-480.jpg'))
+  expect(screen.getByText('Book Two')).toBeInTheDocument()
+  expect(screen.getByText(/Narrated by Ada Penn/)).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Audible' })).toHaveAttribute('href', 'https://www.audible.co.uk/pd/B0AAAAAAA1')
+  expect(screen.getByText('Your audio copy')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: '/audio/Mara Quill/Salt Roads' })).toHaveAttribute('href', '/files?group=7')
+  expect(screen.getByText(/01 - Intro\.mp3 · 45s/)).toBeInTheDocument()
+  expect(screen.getByText('Showing first 2 of 2 files')).toBeInTheDocument()
+  await user.click(titleBtn)
+  expect(screen.queryByText('A gripping mystery on the salt flats.')).not.toBeInTheDocument()
+})
+
+it('expands book details in My shelf, Find, and History, including unowned external-cover books', async () => {
+  serve()
+  server.use(
+    http.get('/api/recommend/marks', () => HttpResponse.json([
+      { id: 1, subject: 'book', title_key: 'salt roads', author_key: 'mara quill', mark: 'potential', title: 'Salt Roads', author: 'Mara Quill', asin: 'B0AAAAAAA1' },
+    ])),
+    http.get('/api/recommend/search', () => HttpResponse.json({ books: [book], authors: [] })),
+    http.get('/api/recommend/book', () => HttpResponse.json({
+      title: 'Salt Roads', subtitle: '', authors: ['Mara Quill'], narrators: [], series: '', series_pos: '',
+      release_date: '', publisher: '', runtime_minutes: null, rating: 0, ratings: 0, theme: '',
+      asin: '', region: 'us', cover_url: 'https://m.media-amazon.com/images/I/cover.jpg',
+      synopsis: '', synopsis_source: '', copies: [],
+    })),
+  )
+  const { user } = setup(<TickOffPage />, { route: '/tick-off?tab=shelf' })
+  await user.click(await screen.findByRole('button', { name: 'Salt Roads' }))
+  expect(await screen.findByText('No synopsis available.')).toBeInTheDocument()
+  expect(screen.getByRole('img', { name: 'Cover of Salt Roads' })).toHaveAttribute('src', 'https://m.media-amazon.com/images/I/cover.jpg')
+  expect(screen.queryByText(/Your audio cop/)).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole('tab', { name: 'Find' }))
+  await user.type(await screen.findByLabelText('Find a book or author'), 'salt')
+  await user.click(await screen.findByRole('button', { name: 'Salt Roads' }))
+  expect(await screen.findByText('No synopsis available.')).toBeInTheDocument()
+
+  await user.click(screen.getByRole('tab', { name: 'History' }))
+  await user.click(await screen.findByRole('button', { name: 'Salt Roads' }))
+  expect(await screen.findByText('No synopsis available.')).toBeInTheDocument()
+})
+
+it('renders multiple audio copies without group links when group_id is null', async () => {
+  serve()
+  server.use(
+    http.get('/api/recommend/book', () => HttpResponse.json({
+      ...ownedDetail,
+      copies: [
+        { ...ownedDetail.copies[0], listen_id: 10, label: 'Copy A', group_id: null, files_truncated: false, files: [] },
+        { ...ownedDetail.copies[0], listen_id: 11, label: 'Copy B', group_id: null, folder: '', files_truncated: false, files: [] },
+      ],
+    })),
+  )
+  const { user } = setup(<TickOffPage />, { route: '/tick-off?tab=potential' })
+  await user.click(await screen.findByRole('button', { name: 'Salt Roads (Tides #2) by Mara Quill' }))
+  expect(await screen.findByText('Your audio copies')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Copy A' })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Copy B' })).toBeInTheDocument()
 })
