@@ -13,7 +13,7 @@ import re
 import sqlite3
 import zlib
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -97,16 +97,12 @@ def quality(rating: float, ratings: int) -> float:
     return min(max(1 + (q - PRIOR_RATING) * 0.8, 0.5), 1.3)
 
 
-def suggest(
+def _accumulate_scores(
     db: sqlite3.Connection,
     marks: Sequence[Mark],
     sims: Mapping[int, Sequence[int]],
-    known_authors: set[str],
-    owned: set[Key],
-    style: str = "explore",
-    limit: int = 60,
-) -> list[dict[str, Any]]:
-    """`sims` is Audible's list per marked book id (best first). Returns cards with `score` and `because` (the seeds behind it)."""
+    style: str,
+) -> tuple[dict[int, float], dict[int, dict[tuple[str, str], float]], set[Key]]:
     score: dict[int, float] = defaultdict(float)
     why: dict[int, dict[tuple[str, str], float]] = defaultdict(lambda: defaultdict(float))
     author_score: dict[str, float] = defaultdict(float)
@@ -156,6 +152,63 @@ def suggest(
         best = max(author_why[author], key=author_why[author].__getitem__, default="")
         for n, row in enumerate(rows):
             add(row[0], AUTHOR_WEIGHT[style] * s / (1 + n), best, "author")
+
+    return score, why, marked
+
+
+def score_for_books(
+    db: sqlite3.Connection,
+    marks: Sequence[Mark],
+    sims: Mapping[int, Sequence[int]],
+    book_ids: Iterable[int],
+) -> dict[int, float]:
+    """Personalized recommendation score for specific indexed books (used to sort the Library)."""
+    target_ids = list(dict.fromkeys(book_ids))
+    if not target_ids or not marks:
+        return {}
+    score, _, _ = _accumulate_scores(db, marks, sims, "obvious")
+    # Author affinity boosts other books by the same author without letting a book self-boost via its own mark.
+    own_author: dict[str, float] = defaultdict(float)
+    seed_author_contrib: dict[int, float] = defaultdict(float)
+    for m in marks:
+        weight = MARK_WEIGHT.get(m.mark, 0.0)
+        if weight <= 0:
+            continue
+        if m.subject == "author":
+            own_author[m.author_key] += weight
+        elif m.mark not in ("want", "not_interested"):
+            contrib = weight * 0.5
+            own_author[m.author_key] += contrib
+            seed = book_id(db, (m.title_key, m.author_key))
+            if seed is not None:
+                seed_author_contrib[seed] += contrib
+    out: dict[int, float] = {}
+    for start in range(0, len(target_ids), 500):
+        chunk = target_ids[start : start + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        for r in db.execute(
+            f"select id, author_key, rating, ratings from book where id in ({placeholders})",
+            chunk,
+        ):
+            bid = int(r["id"])
+            author_bonus = max(own_author.get(r["author_key"], 0.0) - seed_author_contrib.get(bid, 0.0), 0.0) * 0.3
+            combined = score.get(bid, 0.0) + author_bonus
+            if combined > 0:
+                out[bid] = round(combined * quality(r["rating"], r["ratings"]), 3)
+    return out
+
+
+def suggest(
+    db: sqlite3.Connection,
+    marks: Sequence[Mark],
+    sims: Mapping[int, Sequence[int]],
+    known_authors: set[str],
+    owned: set[Key],
+    style: str = "explore",
+    limit: int = 60,
+) -> list[dict[str, Any]]:
+    """`sims` is Audible's list per marked book id (best first). Returns cards with `score` and `because` (the seeds behind it)."""
+    score, why, marked = _accumulate_scores(db, marks, sims, style)
 
     ranked: list[tuple[float, int]] = []
     for i, s in score.items():

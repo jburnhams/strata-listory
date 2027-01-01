@@ -479,12 +479,13 @@ def list_library(
     q: str = "",
     kind: str = "",
     missing: str = "",
+    mark: str = "",
     sort: str = "title",
     limit: int = 10,
     offset: int = 0,
     s: Session = Depends(get_session),
 ):
-    """Listens with a confirmed match and a chosen cover, paginated with search, kind and metadata filters, and sorting, each with its full metadata configuration table."""
+    """Listens with a confirmed match and a chosen cover, paginated with search, kind, mark and metadata filters, and sorting, each with its full metadata configuration table."""
     jobs = getattr(request.app.state, "jobs", None)
     limit = max(1, min(limit, 50))
     offset = max(0, offset)
@@ -569,10 +570,30 @@ def list_library(
         return c.value if c else None
 
     words = q.lower().split()
+    from app.recommend import api as rec_api
+
+    taste_by_lid = rec_api.library_taste(s, all_ids)
+    mark_counts: dict[str, int] = defaultdict(int)
+    for lid in all_ids:
+        t = taste_by_lid.get(lid, rec_api.ListenTaste())
+        for m in t.marks:
+            mark_counts[m] += 1
+        if t.author_favourite and "favourite" not in t.marks:
+            mark_counts["favourite"] += 1
+        if not t.marks:
+            mark_counts["unmarked"] += 1
+
     filtered: list[int] = []
     for lid in all_ids:
         l = live[lid]
         if kind and l.kind != kind:
+            continue
+        t = taste_by_lid.get(lid, rec_api.ListenTaste())
+        if mark == "favourite" and "favourite" not in t.marks and not t.author_favourite:
+            continue
+        if mark == "unmarked" and t.marks:
+            continue
+        if mark and mark not in ("favourite", "unmarked") and mark not in t.marks:
             continue
         ch = choices_by_lid[lid]
         if missing == "missing" and all(
@@ -617,6 +638,20 @@ def list_library(
         filtered.sort(key=lambda lid: (-_minutes(lid), _title(lid), lid))
     elif sort == "length-asc":
         filtered.sort(key=lambda lid: (_minutes(lid), _title(lid), lid))
+    elif sort == "recommended":
+        filtered.sort(
+            key=lambda lid: (
+                taste_by_lid[lid].rec_score is None,
+                -(taste_by_lid[lid].rec_score or 0.0),
+                -taste_by_lid[lid].popularity,
+                _title(lid),
+                lid,
+            )
+        )
+    elif sort == "popular":
+        filtered.sort(
+            key=lambda lid: (taste_by_lid[lid].popularity == 0, -taste_by_lid[lid].popularity, _title(lid), lid)
+        )
     elif sort == "recent":
         filtered.sort(key=lambda lid: (cover_choices[lid].chosen_at, lid), reverse=True)
     elif sort == "oldest":
@@ -641,9 +676,22 @@ def list_library(
         all_total=len(all_ids),
         without_cover=without_cover,
         kinds=dict(kinds),
+        marks=dict(mark_counts),
         offset=offset,
         limit=limit,
-        rows=[dict(_full_config(s, live[lid], jobs=jobs), enrichment=enrichments[lid]) for lid in page_ids],
+        rows=[
+            dict(
+                _full_config(s, live[lid], jobs=jobs),
+                enrichment=enrichments[lid],
+                taste=dict(
+                    marks=list(taste_by_lid[lid].marks),
+                    author_favourite=taste_by_lid[lid].author_favourite,
+                    rec_score=taste_by_lid[lid].rec_score,
+                    popularity=taste_by_lid[lid].popularity,
+                ),
+            )
+            for lid in page_ids
+        ],
     )
 
 

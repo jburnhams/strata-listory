@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router'
 import { Button, DataView, EmptyState, Field, Input, MediaPlayer, NativeSelect, PageHeader, SPEECH_RATES, Skeleton, Status, format, useLoad } from 'strata-react'
-import { listenApi, withBase, type ConfigColumn, type ConfigField, type LibrarySort, type ListenConfig } from '../api'
+import { listenApi, withBase, type ConfigColumn, type ConfigField, type LibrarySort, type ListenConfig, type TasteMarkName } from '../api'
 import { EnrichmentPanel, RatingsLine } from './EnrichmentPanel'
 import { KIND_LABEL, hours } from './ListensPage'
 
@@ -25,6 +25,8 @@ const SORTS: [LibrarySort, string][] = [
   ['title', 'Title (A–Z)'],
   ['title-desc', 'Title (Z–A)'],
   ['author', 'Author (A–Z)'],
+  ['recommended', 'Recommended for you'],
+  ['popular', 'Most popular'],
   ['year-desc', 'Year (newest first)'],
   ['year-asc', 'Year (oldest first)'],
   ['length-desc', 'Length (longest first)'],
@@ -34,6 +36,30 @@ const SORTS: [LibrarySort, string][] = [
   ['file-recent', 'Newest files first'],
   ['file-oldest', 'Oldest files first'],
 ]
+
+const MARK_FILTERS: [string, string][] = [
+  ['', 'All marks'],
+  ['want', 'Want'],
+  ['favourite', 'Favourite'],
+  ['potential', 'Potential'],
+  ['like', 'Liked'],
+  ['read', 'Read'],
+  ['okay', 'Okay'],
+  ['dislike', 'Disliked'],
+  ['not_interested', 'Not interested'],
+  ['unmarked', 'No mark'],
+]
+
+const MARK_BADGE: Record<TasteMarkName, { label: string; tone: 'info' | 'success' | 'warning' | 'neutral' }> = {
+  want: { label: 'Want', tone: 'info' },
+  favourite: { label: 'Favourite', tone: 'success' },
+  potential: { label: 'Potential', tone: 'neutral' },
+  like: { label: 'Liked', tone: 'success' },
+  read: { label: 'Read', tone: 'neutral' },
+  okay: { label: 'Okay', tone: 'neutral' },
+  dislike: { label: 'Disliked', tone: 'warning' },
+  not_interested: { label: 'Not interested', tone: 'warning' },
+}
 
 const MISSING_FILTERS: [string, string][] = [
   ['', 'All listens'],
@@ -124,6 +150,12 @@ function LibraryCard({
           <div className="flex flex-wrap items-baseline gap-2">
             <h2 className="type-body font-medium"><Link className="underline" to={`/listens/${item.listen_id}`}>{item.label}</Link></h2>
             <Status tone="neutral">{KIND_LABEL[item.kind] ?? item.kind}</Status>
+            {(item.taste?.marks ?? []).map(m => (
+              <Status key={m} tone={MARK_BADGE[m].tone}>{MARK_BADGE[m].label}</Status>
+            ))}
+            {item.taste?.author_favourite && !item.taste.marks.includes('favourite') && (
+              <Status tone="success">Favourite author</Status>
+            )}
             {item.cover && <span className="type-caption text-muted-foreground">{item.cover.width}×{item.cover.height}</span>}
           </div>
           <p className="type-body-sm text-muted-foreground">
@@ -133,6 +165,14 @@ function LibraryCard({
               mins ? hours(mins) : '',
             ].filter(Boolean).join(' · ')}
           </p>
+          {(item.taste?.rec_score != null || (item.taste?.popularity ?? 0) > 0) && (
+            <p className="type-caption text-muted-foreground">
+              {[
+                item.taste?.rec_score != null ? `Rec ${item.taste.rec_score.toFixed(1)}` : '',
+                item.taste?.popularity ? `${item.taste.popularity.toLocaleString()} readers` : '',
+              ].filter(Boolean).join(' · ')}
+            </p>
+          )}
           {path && (
             <p className="type-caption break-all text-muted-foreground">
               {groupId != null ? <Link className="underline" to={`/files?group=${groupId}`}>{path}</Link> : path}
@@ -380,6 +420,7 @@ export default function LibraryPage() {
   const [params, setParams] = useSearchParams()
   const q = params.get('q') ?? ''
   const kind = params.get('kind') ?? ''
+  const mark = params.get('mark') ?? ''
   const missing = params.get('missing') ?? ''
   const sort = (params.get('sort') ?? 'title') as LibrarySort
   const page = Math.max(1, Number(params.get('page') ?? '1') || 1)
@@ -402,8 +443,8 @@ export default function LibraryPage() {
     return () => clearTimeout(t)
   }, [typed]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const queryKey = ['library-listens', q, kind, missing, sort, page] as const
-  const load = useLoad({ queryKey, queryFn: () => listenApi.library(q, kind, missing, sort, PAGE_SIZE, offset) })
+  const queryKey = ['library-listens', q, kind, mark, missing, sort, page] as const
+  const load = useLoad({ queryKey, queryFn: () => listenApi.library(q, kind, missing, sort, PAGE_SIZE, offset, mark) })
   const saveQueue = useRef<Record<number, Promise<void>>>({})
   const [errors, setErrors] = useState<Record<number, string>>({})
 
@@ -469,6 +510,15 @@ export default function LibraryPage() {
             <option value="">All kinds</option>
             {Object.entries(KIND_LABEL).filter(([k]) => !['not-book', 'review'].includes(k)).map(([k, label]) => (
               <option key={k} value={k}>{label}{d?.kinds[k] != null ? ` (${d.kinds[k]})` : ''}</option>
+            ))}
+          </NativeSelect>
+        </Field>
+        <Field label="Mark">
+          <NativeSelect value={mark} onChange={e => updateParams({ mark: e.target.value, page: '' })}>
+            {MARK_FILTERS.map(([v, label]) => (
+              <option key={v} value={v}>
+                {label}{v && d?.marks?.[v] != null ? ` (${d.marks[v]})` : ''}
+              </option>
             ))}
           </NativeSelect>
         </Field>

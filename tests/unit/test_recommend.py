@@ -720,6 +720,153 @@ def test_book_detail_merges_recs_audible_copies_and_mark_fallbacks(recs, tmp_pat
     assert d3["copies"] == []
 
 
+def test_score_for_books_ranks_neighbors_and_avoids_self_boosting(recs):
+    salt_id = rank.book_id(recs, ("salt roads", "mara quill"))
+    orchard_id = rank.book_id(recs, ("glass orchard", "ines varga"))
+    harvest_id = rank.book_id(recs, ("glass harvest", "ines varga"))
+    assert salt_id is not None and orchard_id is not None and harvest_id is not None
+
+    assert rank.score_for_books(recs, [], {}, [salt_id]) == {}
+    assert rank.score_for_books(recs, [SALT], {}, []) == {}
+
+    # A liked book boosts its author's OTHER book (Glass Harvest) and its neighbor (Glass Orchard),
+    # without self-boosting a book whose only mark is `want`.
+    scores = rank.score_for_books(
+        recs,
+        [
+            SALT,
+            rank.Mark("book", "glass harvest", "ines varga", "want"),
+            rank.Mark("author", "", "ines varga", "favourite"),
+        ],
+        {},
+        [salt_id, orchard_id, harvest_id],
+    )
+    assert orchard_id in scores and harvest_id in scores
+    assert scores[orchard_id] > 0 and scores[harvest_id] > 0
+
+    only_want = rank.score_for_books(
+        recs,
+        [rank.Mark("book", "glass orchard", "ines varga", "want")],
+        {},
+        [orchard_id],
+    )
+    assert orchard_id not in only_want
+
+
+def test_library_taste_matches_marks_asins_umbrella_works_scores_and_missing_index(recs, tmp_path, monkeypatch):
+    recs_dir = tmp_path / "rec"
+    recs_dir.mkdir()
+    recs_path = _copy_recs_db(recs, recs_dir)
+    db = sqlite3.connect(recs_path)
+    next_id = db.execute("select max(id) from book").fetchone()[0] + 1
+    db.executemany(
+        "insert into book values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (
+                next_id,
+                "R1",
+                "uk",
+                "Rumpole: One",
+                "rumpole one",
+                "john mortimer",
+                json.dumps(["John Mortimer"]),
+                "",
+                "",
+                4.2,
+                100,
+                1,
+                1,
+            ),
+            (
+                next_id + 1,
+                "R2",
+                "uk",
+                "Rumpole: Two",
+                "rumpole two",
+                "john mortimer",
+                json.dumps(["John Mortimer"]),
+                "",
+                "",
+                4.2,
+                90,
+                1,
+                1,
+            ),
+            (
+                next_id + 2,
+                "R3",
+                "uk",
+                "Rumpole: Three",
+                "rumpole three",
+                "john mortimer",
+                json.dumps(["John Mortimer"]),
+                "",
+                "",
+                4.2,
+                80,
+                1,
+                1,
+            ),
+        ],
+    )
+    db.commit()
+    db.close()
+
+    monkeypatch.setattr(api, "folder", lambda: recs_dir)
+    monkeypatch.setattr(api, "index", lambda: rank.connect(str(recs_path)))
+    monkeypatch.setattr(api, "sims_store", lambda: audiblesims.Sims(tmp_path / "sims.sqlite"))
+    monkeypatch.setattr(api, "_enrichment_popularity", lambda s, lids: {99: 42} if 99 in lids else {})
+
+    def mk(subject, tk, ak, mark_name, asin=""):
+        return SimpleNamespace(subject=subject, title_key=tk, author_key=ak, mark=mark_name, asin=asin)
+
+    monkeypatch.setattr(
+        api.marks,
+        "active",
+        lambda s: [
+            mk("book", "salt roads", "mara quill", "like", asin="A1"),
+            mk("book", "glass orchard", "ines varga", "want", asin="A2"),
+            mk("author", "", "ines varga", "favourite"),
+            mk("book", "rumpole two", "john mortimer", "want", asin="R2"),
+        ],
+    )
+    items = [
+        marks.ShelfItem(listen_id=1, own_titles=("Glass Orchard",), authors=("Ines Varga",), direct_asins=("A2",)),
+        marks.ShelfItem(
+            listen_id=2,
+            own_titles=("Rumpole: One",),
+            work_titles=("Rumpole",),
+            authors=("John Mortimer",),
+            work_asins=("R1", "R2", "R3"),
+        ),
+        marks.ShelfItem(listen_id=3, own_titles=("Iron Lake",), authors=("Tomas Reed",)),
+    ]
+    monkeypatch.setattr(api.marks, "shelf", lambda s, *, kinds=("book",), listen_ids=None: items)
+
+    s = cast(Session, None)
+    assert api.library_taste(s, []) == {}
+    got = api.library_taste(s, [1, 2, 3, 99])
+    assert got[1].marks == ("want",)
+    assert got[1].author_favourite is True
+    assert got[1].popularity > 0
+    assert got[1].rec_score is not None and got[1].rec_score > 0
+    # Umbrella guard prevents R2's want mark from bleeding onto Rumpole: One
+    assert got[2].marks == ()
+    assert got[3].marks == ()
+    assert got[3].popularity > 0
+    assert got[99] == api.ListenTaste(marks=(), author_favourite=False, rec_score=None, popularity=42)
+
+    # Without recs.sqlite, marks and enrichment popularity still work
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    monkeypatch.setattr(api, "folder", lambda: empty_dir)
+    no_idx = api.library_taste(s, [1, 99])
+    assert no_idx[1].marks == ("want",)
+    assert no_idx[1].author_favourite is True
+    assert no_idx[1].rec_score is None
+    assert no_idx[99].popularity == 42
+
+
 def test_potential_mark_has_zero_weight_and_hides_the_book_from_suggestions(recs):
     assert rank.MARK_WEIGHT["potential"] == 0.0
     potential = rank.Mark("book", "salt roads", "mara quill", "potential")

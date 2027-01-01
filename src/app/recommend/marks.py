@@ -49,6 +49,7 @@ class ShelfItem:
     authors: tuple[str, ...] = ()
     direct_asins: tuple[str, ...] = ()
     work_asins: tuple[str, ...] = ()
+    listen_id: int = 0
 
 
 def _unique(items: Iterable[str]) -> tuple[str, ...]:
@@ -146,17 +147,25 @@ def set_mark(
     s.commit()
 
 
-def shelf(s: Session, *, kinds: tuple[str, ...] = ("book",)) -> list[ShelfItem]:
+def shelf(
+    s: Session,
+    *,
+    kinds: tuple[str, ...] = ("book",),
+    listen_ids: Iterable[int] | None = None,
+) -> list[ShelfItem]:
     """Active listens with every title, author credit, direct ASIN, and accepted work ASIN kept for matching."""
-    listens = list(
-        s.scalars(
-            select(Listen).where(
-                Listen.kind.in_(kinds),
-                Listen.retired_at.is_(None),
-                Listen.merged_into_id.is_(None),
-            )
-        )
+    stmt = select(Listen).where(
+        Listen.retired_at.is_(None),
+        Listen.merged_into_id.is_(None),
     )
+    if kinds:
+        stmt = stmt.where(Listen.kind.in_(kinds))
+    if listen_ids is not None:
+        lid_list = list(listen_ids)
+        if not lid_list:
+            return []
+        stmt = stmt.where(Listen.id.in_(lid_list))
+    listens = list(s.scalars(stmt))
     if not listens:
         return []
     lids = [l.id for l in listens]
@@ -242,6 +251,7 @@ def shelf(s: Session, *, kinds: tuple[str, ...] = ("book",)) -> list[ShelfItem]:
             authors=_unique(authors),
             direct_asins=_unique(direct_asins),
             work_asins=_unique(work_asins),
+            listen_id=l.id,
         )
         if item.own_titles or item.work_titles or item.direct_asins or item.work_asins:
             items.append(item)

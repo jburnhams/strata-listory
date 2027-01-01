@@ -6,6 +6,8 @@ import json
 import os
 import sqlite3
 import threading
+from collections import defaultdict
+from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,12 +15,14 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import settings
 from app.identify.textkeys import title_key, title_main
 from app.recommend import audiblesims, marks, rank, reviews
 from app.store.api import get_session
+from app.store.models import EnrichmentResult, EnrichmentRun
 
 router = APIRouter(prefix="/api/recommend")
 _fetching = threading.Lock()
@@ -137,6 +141,193 @@ def on_shelf(s: Session, db: sqlite3.Connection, *, kinds: tuple[str, ...] = ("b
     return ShelfIndex(keys=keys, ids=ids, authors=authors, groups=groups)
 
 
+def _load_sims(db: sqlite3.Connection, mine: list[rank.Mark]) -> dict[int, list[int]]:
+    store = sims_store()
+    sims: dict[int, list[int]] = {}
+    for m in mine:
+        if m.subject == "book":
+            row = db.execute(
+                "select id, asin, region from book where title_key = ? and author_key = ?", (m.title_key, m.author_key)
+            ).fetchone()
+            kept = store.stored(row[1], row[2]) if row else None
+            if row and kept:
+                sims[row[0]] = audiblesims.resolve(db, kept, m.author_key)
+    return sims
+
+
+@dataclass(frozen=True)
+class ListenTaste:
+    marks: tuple[str, ...] = ()
+    author_favourite: bool = False
+    rec_score: float | None = None
+    popularity: int = 0
+
+
+def _enrichment_popularity(s: Session, listen_ids: list[int]) -> dict[int, int]:
+    if not listen_ids:
+        return {}
+    newest = (
+        select(func.max(EnrichmentRun.id))
+        .where(EnrichmentRun.listen_id.in_(listen_ids), EnrichmentRun.finished_at.is_not(None))
+        .group_by(EnrichmentRun.listen_id)
+    )
+    rows = s.execute(
+        select(EnrichmentRun.listen_id, func.max(EnrichmentResult.ratings_count))
+        .join(EnrichmentResult, EnrichmentResult.run_id == EnrichmentRun.id)
+        .where(EnrichmentRun.id.in_(newest), EnrichmentResult.ratings_count.is_not(None))
+        .group_by(EnrichmentRun.listen_id)
+    ).all()
+    return {int(lid): int(count) for lid, count in rows if count}
+
+
+def library_taste(s: Session, listen_ids: Iterable[int], *, include_scores: bool = True) -> dict[int, ListenTaste]:
+    """Marks, favourite-author flag, recommendation score, and popularity for a set of library listens."""
+    lids = list(dict.fromkeys(listen_ids))
+    if not lids:
+        return {}
+    active_rows = marks.active(s)
+    book_marks_by_key: dict[rank.Key, set[str]] = defaultdict(set)
+    book_marks_by_asin: dict[str, set[str]] = defaultdict(set)
+    fav_authors: set[str] = set()
+    for m in active_rows:
+        if m.subject == "author" and m.mark == "favourite":
+            fav_authors.add(m.author_key)
+        elif m.subject == "book":
+            book_marks_by_key[(m.title_key, m.author_key)].add(m.mark)
+            if m.asin:
+                book_marks_by_asin[m.asin].add(m.mark)
+
+    items = marks.shelf(s, kinds=(), listen_ids=lids)
+    matched_by_lid: dict[int, list[sqlite3.Row]] = {}
+    meta_by_lid: dict[int, tuple[list[str], list[str], bool]] = {}
+    scores_by_bid: dict[int, float] = {}
+
+    if items and (folder() / "recs.sqlite").exists():
+        with closing(index()) as db:
+            all_asins = list({a for it in items for a in (*it.direct_asins, *it.work_asins)})
+            all_aks = list({ak for it in items for a in it.authors for ak in marks.author_keys(a)})
+            by_asin: dict[str, list[sqlite3.Row]] = defaultdict(list)
+            by_key: dict[rank.Key, sqlite3.Row] = {}
+            by_author_main: dict[tuple[str, str], sqlite3.Row] = {}
+            cols = "id, asin, title, title_key, author_key, authors, likers + ratings as weight"
+            for start in range(0, len(all_asins), 500):
+                chunk = all_asins[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in db.execute(f"select {cols} from book where asin in ({placeholders})", chunk):
+                    by_asin[row["asin"]].append(row)
+            for start in range(0, len(all_aks), 500):
+                chunk = all_aks[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in db.execute(
+                    f"select {cols} from book where author_key in ({placeholders}) order by likers + ratings desc",
+                    chunk,
+                ):
+                    by_key.setdefault((row["title_key"], row["author_key"]), row)
+                    by_author_main.setdefault((row["author_key"], title_main(row["title"])), row)
+
+            all_matched_ids: set[int] = set()
+            for item in items:
+                work_rows = [r for a in item.work_asins for r in by_asin.get(a, ())]
+                uniq_mains = {title_main(r["title"]) for r in work_rows}
+                uniq_keys = {r["title_key"] for r in work_rows}
+                is_umbrella = len(uniq_mains) > 1 or len(uniq_keys) > 2
+                titles_source = (
+                    item.own_titles if (is_umbrella and item.own_titles) else (item.own_titles + item.work_titles)
+                )
+                all_titles = list(dict.fromkeys(tv for t in titles_source for tv in marks.title_variants(t)))
+                own_exact_keys = {
+                    title_key(tv) for t in item.own_titles for tv in marks.title_variants(t) if title_key(tv)
+                }
+                aks = list(dict.fromkeys(ak for a in item.authors for ak in marks.author_keys(a)))
+                meta_by_lid[item.listen_id] = (all_titles, aks, is_umbrella)
+
+                mrows: list[sqlite3.Row] = []
+                seen_ids: set[int] = set()
+
+                def add_row(row: sqlite3.Row) -> None:
+                    if row["id"] not in seen_ids:
+                        seen_ids.add(row["id"])
+                        mrows.append(row)
+                        all_matched_ids.add(int(row["id"]))
+
+                for a in item.direct_asins:
+                    for row in by_asin.get(a, ()):
+                        add_row(row)
+                for t in all_titles:
+                    full = title_key(t)
+                    is_main = full == title_main(t)
+                    for ak in aks:
+                        row = by_key.get((full, ak))
+                        if row is None and is_main:
+                            row = by_author_main.get((ak, full))
+                        if row is not None:
+                            add_row(row)
+                for row in work_rows:
+                    if not is_umbrella or row["title_key"] in own_exact_keys:
+                        add_row(row)
+                matched_by_lid[item.listen_id] = mrows
+
+            if include_scores and active_rows and all_matched_ids:
+                mine = [rank.Mark(m.subject, m.title_key, m.author_key, m.mark) for m in active_rows]
+                scores_by_bid = rank.score_for_books(db, mine, _load_sims(db, mine), all_matched_ids)
+    else:
+        for item in items:
+            all_titles = list(
+                dict.fromkeys(tv for t in (item.own_titles + item.work_titles) for tv in marks.title_variants(t))
+            )
+            aks = list(dict.fromkeys(ak for a in item.authors for ak in marks.author_keys(a)))
+            meta_by_lid[item.listen_id] = (all_titles, aks, False)
+
+    item_by_lid = {it.listen_id: it for it in items}
+    raw_out: dict[int, tuple[tuple[str, ...], bool, float | None, int]] = {}
+    need_enr: list[int] = []
+    for lid in lids:
+        item = item_by_lid.get(lid)
+        if item is None:
+            raw_out[lid] = ((), False, None, 0)
+            need_enr.append(lid)
+            continue
+        all_titles, aks, is_umbrella = meta_by_lid[lid]
+        mrows = matched_by_lid.get(lid, ())
+        found_marks: set[str] = set()
+        author_fav = any(ak in fav_authors for ak in aks)
+        for row in mrows:
+            found_marks |= book_marks_by_key.get((row["title_key"], row["author_key"]), set())
+            if row["author_key"] in fav_authors:
+                author_fav = True
+            for name in json.loads(row["authors"] or "[]"):
+                if marks.is_author_name(name) and any(ak in fav_authors for ak in marks.author_keys(name)):
+                    author_fav = True
+        for t in all_titles:
+            for tk in (title_key(t), title_main(t)):
+                if tk:
+                    for ak in aks:
+                        found_marks |= book_marks_by_key.get((tk, ak), set())
+        for a in item.direct_asins:
+            found_marks |= book_marks_by_asin.get(a, set())
+        if not is_umbrella:
+            for a in item.work_asins:
+                found_marks |= book_marks_by_asin.get(a, set())
+        popularity = max((int(row["weight"] or 0) for row in mrows), default=0)
+        rec_score = max(
+            (scores_by_bid[int(row["id"])] for row in mrows if int(row["id"]) in scores_by_bid), default=None
+        )
+        if popularity == 0:
+            need_enr.append(lid)
+        raw_out[lid] = (tuple(sorted(found_marks)), author_fav, rec_score, popularity)
+
+    enr_pop = _enrichment_popularity(s, need_enr)
+    return {
+        lid: ListenTaste(
+            marks=ms,
+            author_favourite=af,
+            rec_score=rs,
+            popularity=pop or enr_pop.get(lid, 0),
+        )
+        for lid, (ms, af, rs, pop) in raw_out.items()
+    }
+
+
 def audible_db() -> sqlite3.Connection | None:
     path = Path(os.fspath(settings.data_dir())) / "audible" / "audible.sqlite"
     if not path.exists():
@@ -220,16 +411,7 @@ def suggestions(
     rows = marks.active(s)
     mine = [rank.Mark(m.subject, m.title_key, m.author_key, m.mark) for m in rows]
     shelf = on_shelf(s, db, kinds=marks.SHELF_OWNED_KINDS)
-    store = sims_store()
-    sims: dict[int, list[int]] = {}
-    for m in mine:
-        if m.subject == "book":
-            row = db.execute(
-                "select id, asin, region from book where title_key = ? and author_key = ?", (m.title_key, m.author_key)
-            ).fetchone()
-            kept = store.stored(row[1], row[2]) if row else None
-            if row and kept:
-                sims[row[0]] = audiblesims.resolve(db, kept, m.author_key)
+    sims = _load_sims(db, mine)
     known = {m.author_key for m in mine} | shelf.authors
     books = rank.suggest(db, mine, sims, known, shelf.keys, style, min(max(limit, 1), 200))
     db.close()
