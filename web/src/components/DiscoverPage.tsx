@@ -28,8 +28,8 @@ export default function DiscoverPage() {
       <DataView state={load} isEmpty={d => d.books.length === 0} skeleton={skeleton}
         empty={<EmptyState title="Nothing to suggest yet">Star authors or tick off books on <Link className="underline" to="/tick-off">Tick off</Link>.</EmptyState>}>
         {d => grouped
-          ? <div className="space-y-4">{byTheme(d.books).map(([theme, books]) => <section key={theme} className="space-y-2"><h2>{theme}</h2>{books.map(b => <BookCard key={b.id} book={b} marking={marking} />)}</section>)}</div>
-          : <div className="space-y-2">{d.books.map(b => <BookCard key={b.id} book={b} marking={marking} />)}</div>}
+          ? <div className="space-y-4">{byTheme(d.books).map(([theme, books]) => <section key={theme} className="space-y-2"><h2>{theme}</h2>{books.map(b => <BookCard key={b.id} book={b} marking={marking} expandable showReviews />)}</section>)}</div>
+          : <div className="space-y-2">{d.books.map(b => <BookCard key={b.id} book={b} marking={marking} expandable showReviews />)}</div>}
       </DataView>
     </div>
   )

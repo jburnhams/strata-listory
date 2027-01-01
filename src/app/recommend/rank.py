@@ -7,8 +7,11 @@ already known (marked, or on the shelf): the aim there is what you would not hav
 
 from __future__ import annotations
 
+import html
 import json
+import re
 import sqlite3
+import zlib
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -25,6 +28,7 @@ MARK_WEIGHT = {
     "okay": 0.2,
     "dislike": -1.0,
     "not_interested": -0.15,
+    "potential": 0.0,
 }
 ROUTE_WEIGHT = {"also": 1.0, "audible": 0.8, "alike": 0.4}
 # "readers of that author like this one" names the famous neighbours: most of what has been read, little of what is new
@@ -179,22 +183,31 @@ def suggest(
             seeds[seed].add(route)
         book["score"] = round(total, 3)
         book["because"] = [dict(seed=k, routes=sorted(v)) for k, v in list(seeds.items())[:2]]
-        book["start_with"] = series_start(db, book)
+        first = series_start_book(db, book)
+        book["start_with"] = str(first["title"]) if first else ""
+        book["start_with_book"] = first
         out.append(book)
         if len(out) >= limit:
             break
     return out
 
 
-def series_start(db: sqlite3.Connection, book: Mapping[str, Any]) -> str:
-    """The first book of the series, when the suggestion is a later one."""
+def series_start_book(db: sqlite3.Connection, book: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The first book of the series as a full card, when the suggestion is a later one."""
     if not book["series"] or str(book["series_pos"]) in ("", "1"):
-        return ""
+        return None
     row = db.execute(
-        "select title from book where author_key = ? and series = ? and series_pos = '1'",
+        "select id from book where author_key = ? and series = ? and series_pos = '1' "
+        "order by likers + ratings desc limit 1",
         (book["author_key"], book["series"]),
     ).fetchone()
-    return row[0] if row else ""
+    return card(db, row[0]) if row else None
+
+
+def series_start(db: sqlite3.Connection, book: Mapping[str, Any]) -> str:
+    """The first book of the series, when the suggestion is a later one."""
+    first = series_start_book(db, book)
+    return str(first["title"]) if first else ""
 
 
 def by_author(db: sqlite3.Connection, author_key: str, limit: int = 200) -> list[dict[str, Any]]:
@@ -216,6 +229,57 @@ def by_author(db: sqlite3.Connection, author_key: str, limit: int = 200) -> list
         return -top.get(r["series"], r["weight"]), r["series"] or "", pos
 
     return [card(db, r["id"]) for r in sorted(rows, key=order)]
+
+
+def _clean_html(text: str | None) -> str:
+    return re.sub(r"\s+", " ", html.unescape(re.sub("<[^>]+>", " ", text or ""))).strip()
+
+
+def audible_detail(db: sqlite3.Connection, asin: str, region: str = "") -> dict[str, Any] | None:
+    """Cover URL, synopsis, narrators, runtime, release date, and publisher from `audible.sqlite` for one ASIN."""
+    if not asin:
+        return None
+    row = None
+    if region:
+        row = db.execute("select * from product where asin = ? and region = ?", (asin, region)).fetchone()
+    if row is None:
+        row = db.execute("select * from product where asin = ? order by region = 'uk' desc limit 1", (asin,)).fetchone()
+    if row is None:
+        return None
+    cols = set(row.keys())
+    raw_val = row["raw"] if "raw" in cols else None
+    raw: dict[str, Any] = {}
+    if raw_val:
+        raw = json.loads(zlib.decompress(raw_val) if isinstance(raw_val, bytes) else raw_val)
+    imgs = raw.get("product_images") or {}
+    cover_url = ""
+    if isinstance(imgs, dict) and imgs:
+        if imgs.get("500"):
+            cover_url = str(imgs["500"])
+        else:
+            numeric = [(int(k), str(v)) for k, v in imgs.items() if str(k).isdigit() and v]
+            cover_url = max(numeric)[1] if numeric else next((str(v) for v in imgs.values() if v), "")
+    synopsis = _clean_html(raw.get("publisher_summary") or raw.get("merchandising_summary") or "")
+    narrators = [
+        str(n["name"]) if isinstance(n, dict) else str(n)
+        for n in (raw.get("narrators") or [])
+        if (isinstance(n, dict) and n.get("name")) or (isinstance(n, str) and n)
+    ]
+    rt = raw.get("runtime_length_min") or (row["runtime_min"] if "runtime_min" in cols else None)
+    row_sub = row["subtitle"] if "subtitle" in cols else ""
+    row_rel = row["release_date"] if "release_date" in cols else ""
+    row_pub = row["publisher"] if "publisher" in cols else ""
+    row_reg = row["region"] if "region" in cols else ""
+    return dict(
+        cover_url=cover_url,
+        synopsis=synopsis,
+        subtitle=str(raw.get("subtitle") or row_sub or ""),
+        narrators=narrators,
+        runtime_minutes=int(rt) if rt else None,
+        release_date=str(raw.get("release_date") or row_rel or ""),
+        publisher=str(raw.get("publisher_name") or row_pub or ""),
+        region=str(row_reg or region or "uk"),
+    )
 
 
 def search(db: sqlite3.Connection, q: str, limit: int = 20) -> dict[str, list[dict[str, Any]]]:

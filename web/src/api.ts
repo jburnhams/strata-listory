@@ -246,15 +246,27 @@ export const matchApi = {
 }
 
 // Recommendations (src/app/recommend/api.py): marks on books and authors, the shelf to rate, catalogue search and suggestions.
-export type TasteMarkName = 'favourite' | 'read' | 'like' | 'okay' | 'dislike' | 'not_interested' | 'want'
+export type TasteMarkName = 'favourite' | 'read' | 'like' | 'okay' | 'dislike' | 'not_interested' | 'want' | 'potential'
 export interface TasteTarget { subject: 'book' | 'author'; title_key: string; author_key: string; title: string; author: string; asin: string }
 export interface TasteMark extends TasteTarget { id: number; mark: TasteMarkName }
 export interface RecBook { id: number; asin: string; region: string; title: string; title_key: string; author_key: string; authors: string[]; series: string; series_pos: string; rating: number; ratings: number; theme: string }
-export interface Suggested extends RecBook { score: number; because: { seed: string; routes: string[] }[]; start_with: string }
+export interface Suggested extends RecBook { score: number; because: { seed: string; routes: string[] }[]; start_with: string; start_with_book?: RecBook | null }
+export interface BookAudioFile { name: string; path: string; bytes: number; duration_s: number | null; codec: string }
+export interface BookAudioCopy { listen_id: number; label: string; status: string; minutes: number; duration_seconds: number; total_bytes: number; file_count: number; group_id: number | null; folder: string; files: BookAudioFile[]; files_truncated: boolean }
+export interface BookReview { source: string; label: string; user: string; rating: number | null; title: string; text: string; spoilers: boolean; likes: number; date: string; url: string }
+export interface BookDetail {
+  title: string; subtitle: string; authors: string[]; narrators: string[]; series: string; series_pos: string
+  release_date: string; publisher: string; runtime_minutes: number | null; rating: number; ratings: number; theme: string
+  asin: string; region: string; cover_url: string; synopsis: string; synopsis_source: string; copies: BookAudioCopy[]
+}
 export const recommendApi = {
   marks: () => req<TasteMark[]>('/api/recommend/marks'),
   mark: (target: TasteTarget, mark: TasteMarkName, on = true, id?: number) => req<TasteMark[]>('/api/recommend/marks', send('POST', { ...target, mark, on, id })),
   suggestions: (style: 'explore' | 'obvious') => req<{ books: Suggested[]; seeds: number }>(`/api/recommend/suggestions?style=${style}`),
+  potential: () => req<RecBook[]>('/api/recommend/potential'),
+  want: () => req<RecBook[]>('/api/recommend/want'),
+  book: (titleKey: string, authorKey: string, asin = '') => req<BookDetail>(`/api/recommend/book?${new URLSearchParams({ title_key: titleKey, author_key: authorKey, ...(asin ? { asin } : {}) })}`),
+  reviews: (titleKey: string, authorKey: string, asin = '') => req<{ reviews: BookReview[] }>(`/api/recommend/book/reviews?${new URLSearchParams({ title_key: titleKey, author_key: authorKey, ...(asin ? { asin } : {}) })}`),
   shelf: () => req<{ books: RecBook[]; total: number }>('/api/recommend/shelf'),
   toGet: () => req<RecBook[]>('/api/recommend/to-get'),
   unowned: () => req<{ author_key: string; name: string; books: RecBook[] }[]>('/api/recommend/to-get/authors'),

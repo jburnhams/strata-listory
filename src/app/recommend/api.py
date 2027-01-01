@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -14,8 +16,8 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app import settings
-from app.identify.textkeys import people, person_key
-from app.recommend import audiblesims, marks, rank
+from app.identify.textkeys import title_key, title_main
+from app.recommend import audiblesims, marks, rank, reviews
 from app.store.api import get_session
 
 router = APIRouter(prefix="/api/recommend")
@@ -33,29 +35,128 @@ def index() -> sqlite3.Connection:
     return rank.connect(str(path))
 
 
-def on_shelf(s: Session, db: sqlite3.Connection) -> tuple[set[rank.Key], set[int]]:
-    """The library's books as keys (its own and the index's) and as index ids."""
-    entries = marks.shelf(s)
-    keys = {key for key, _, _ in entries}
-    ids = set()
-    for title, author in {(t, a) for _, t, a in entries}:
-        found = rank.find(db, title, person_key(next(iter(people(author)), author)))
-        if found is not None:
-            ids.add(found)
-            row = db.execute("select title_key, author_key from book where id = ?", (found,)).fetchone()
-            keys.add((row[0], row[1]))
-    return keys, ids
+@dataclass(frozen=True)
+class ShelfIndex:
+    keys: set[rank.Key]
+    ids: set[int]
+    authors: set[str]
+    groups: list[list[tuple[int, rank.Key, int]]]
+
+
+def _books_by_asins(db: sqlite3.Connection, asins: tuple[str, ...]) -> list[sqlite3.Row]:
+    if not asins:
+        return []
+    placeholders = ",".join("?" for _ in asins)
+    return db.execute(
+        f"select id, title, title_key, author_key, authors, likers + ratings as weight from book where asin in ({placeholders})",
+        asins,
+    ).fetchall()
+
+
+def _book_row_by_id(db: sqlite3.Connection, book_id: int) -> sqlite3.Row | None:
+    return db.execute(
+        "select id, title, title_key, author_key, authors, likers + ratings as weight from book where id = ?",
+        (book_id,),
+    ).fetchone()
+
+
+def on_shelf(s: Session, db: sqlite3.Connection, *, kinds: tuple[str, ...] = ("book",)) -> ShelfIndex:
+    """The library's listens matched against `recs.sqlite` by direct ASIN, every title×author pair, and guarded work ASINs."""
+    keys: set[rank.Key] = set()
+    ids: set[int] = set()
+    authors: set[str] = set()
+    groups: list[list[tuple[int, rank.Key, int]]] = []
+    for item in marks.shelf(s, kinds=kinds):
+        work_rows = _books_by_asins(db, item.work_asins)
+        uniq_mains = {title_main(r["title"]) for r in work_rows}
+        uniq_keys = {r["title_key"] for r in work_rows}
+        # Broad Open Library umbrella works (e.g. "Rumpole") carry many unrelated books' ASINs.
+        is_umbrella = len(uniq_mains) > 1 or len(uniq_keys) > 2
+
+        titles_source = item.own_titles if (is_umbrella and item.own_titles) else (item.own_titles + item.work_titles)
+        all_titles: list[str] = []
+        for t in titles_source:
+            for tv in marks.title_variants(t):
+                if tv not in all_titles:
+                    all_titles.append(tv)
+        own_exact_keys = {title_key(tv) for t in item.own_titles for tv in marks.title_variants(t) if title_key(tv)}
+        author_keys: list[str] = []
+        for a in item.authors:
+            for ak in marks.author_keys(a):
+                if ak not in author_keys:
+                    author_keys.append(ak)
+
+        # Union all three matchers so separate UK/US editions of one listen are all marked owned.
+        matched_rows: list[sqlite3.Row] = []
+        seen_ids: set[int] = set()
+
+        def add_row(row: sqlite3.Row) -> None:
+            if row["id"] not in seen_ids:
+                seen_ids.add(row["id"])
+                matched_rows.append(row)
+
+        for row in _books_by_asins(db, item.direct_asins):
+            add_row(row)
+        for t in all_titles:
+            for ak in author_keys:
+                found = rank.find(db, t, ak)
+                if found is not None and found not in seen_ids:
+                    row = _book_row_by_id(db, found)
+                    if row is not None:
+                        add_row(row)
+        for row in work_rows:
+            if not is_umbrella or row["title_key"] in own_exact_keys:
+                add_row(row)
+
+        if matched_rows:
+            group: list[tuple[int, rank.Key, int]] = []
+            for row in matched_rows:
+                row_key = (row["title_key"], row["author_key"])
+                ids.add(row["id"])
+                keys.add(row_key)
+                group.append((row["id"], row_key, int(row["weight"] or 0)))
+                for t in all_titles:
+                    for tk in (title_key(t), title_main(t)):
+                        if tk:
+                            keys.add((tk, row["author_key"]))
+                if item.kind == "book":
+                    for name in json.loads(row["authors"] or "[]"):
+                        if marks.is_author_name(name):
+                            for ak in marks.author_keys(name):
+                                authors.add(ak)
+                    if marks.is_author_name(row["author_key"]):
+                        authors.add(row["author_key"])
+            groups.append(group)
+        elif all_titles and author_keys:
+            primary_t, primary_ak = all_titles[0], author_keys[0]
+            for tk in (title_key(primary_t), title_main(primary_t)):
+                if tk:
+                    keys.add((tk, primary_ak))
+            if item.kind == "book" and marks.is_author_name(primary_ak):
+                authors.add(primary_ak)
+    return ShelfIndex(keys=keys, ids=ids, authors=authors, groups=groups)
+
+
+def audible_db() -> sqlite3.Connection | None:
+    path = Path(os.fspath(settings.data_dir())) / "audible" / "audible.sqlite"
+    if not path.exists():
+        return None
+    return rank.connect(str(path))
 
 
 def sims_store() -> audiblesims.Sims:
     return audiblesims.Sims(folder() / "sims.sqlite")
 
 
+def reviews_store() -> reviews.Reviews:
+    return reviews.Reviews(folder() / "reviews.sqlite")
+
+
 class MarkIn(BaseModel):
     subject: Literal["book", "author"]
     title_key: str = ""
     author_key: str
-    mark: Literal["favourite", "read", "like", "okay", "dislike", "not_interested", "want"]
+    mark: Literal["favourite", "read", "like", "okay", "dislike", "not_interested", "want", "potential"]
     on: bool = True
     title: str = ""
     author: str = ""
@@ -118,7 +219,7 @@ def suggestions(
     db = index()
     rows = marks.active(s)
     mine = [rank.Mark(m.subject, m.title_key, m.author_key, m.mark) for m in rows]
-    owned, _ = on_shelf(s, db)
+    shelf = on_shelf(s, db, kinds=marks.SHELF_OWNED_KINDS)
     store = sims_store()
     sims: dict[int, list[int]] = {}
     for m in mine:
@@ -129,8 +230,8 @@ def suggestions(
             kept = store.stored(row[1], row[2]) if row else None
             if row and kept:
                 sims[row[0]] = audiblesims.resolve(db, kept, m.author_key)
-    known = {m.author_key for m in mine} | {key[1] for key in owned}
-    books = rank.suggest(db, mine, sims, known, owned, style, min(max(limit, 1), 200))
+    known = {m.author_key for m in mine} | shelf.authors
+    books = rank.suggest(db, mine, sims, known, shelf.keys, style, min(max(limit, 1), 200))
     db.close()
     seeds = sum(1 for m in mine if m.mark in ("favourite", "like", "want"))
     return dict(books=books, seeds=seeds)
@@ -141,22 +242,196 @@ def shelf_to_rate(limit: int = 40, s: Session = Depends(get_session)) -> dict:
     """Books in the library with no mark yet, the widely read first: the quickest way to say what you like."""
     db = index()
     marked = {(m.title_key, m.author_key) for m in marks.active(s) if m.subject == "book"}
+    shelf = on_shelf(s, db)
     ids: dict[int, int] = {}
-    for i in on_shelf(s, db)[1]:
-        row = db.execute("select title_key, author_key, likers + ratings from book where id = ?", (i,)).fetchone()
-        if (row[0], row[1]) not in marked:
-            ids[i] = row[2]
+    for group in shelf.groups:
+        if any(key in marked for _, key, _ in group):
+            continue
+        best_id, _, best_weight = max(group, key=lambda x: x[2])
+        ids[best_id] = max(ids.get(best_id, -1), best_weight)
     waiting = sorted(ids, key=lambda i: -ids[i])
     out = [rank.card(db, i) for i in waiting[: min(max(limit, 1), 200)]]
     db.close()
     return dict(books=out, total=len(waiting))
 
 
+def _resolve_card(
+    db: sqlite3.Connection, title_key: str, author_key: str, title: str = "", asin: str = ""
+) -> tuple[dict, int] | None:
+    """Look up a book in `recs.sqlite` by `(title_key, author_key)`, then `title`, then `asin`. Returns `(card, sort_weight)`."""
+    found = rank.book_id(db, (title_key, author_key))
+    if found is None and title and author_key:
+        found = rank.find(db, title, author_key)
+    if found is None and asin:
+        row = db.execute("select id from book where asin = ?", (asin,)).fetchone()
+        found = row[0] if row else None
+    if found is None:
+        return None
+    row = db.execute("select likers + ratings from book where id = ?", (found,)).fetchone()
+    return rank.card(db, found), int(row[0] or 0) if row else 0
+
+
+def _marked_books(s: Session, mark_name: str) -> list[dict]:
+    """Books with the given active mark, enriched from `recs.sqlite` where available, widely read first then by title."""
+    rows = [m for m in marks.active(s) if m.subject == "book" and m.mark == mark_name]
+    if not rows:
+        return []
+    recs_path = folder() / "recs.sqlite"
+    db = index() if recs_path.exists() else None
+    out: list[tuple[int, str, dict]] = []
+    try:
+        for m in rows:
+            resolved = _resolve_card(db, m.title_key, m.author_key, m.title, m.asin) if db is not None else None
+            if resolved is not None:
+                card, weight = resolved
+                # Keep the TasteMark keys so UI toggles always hit this exact row.
+                card["title_key"] = m.title_key
+                card["author_key"] = m.author_key
+            else:
+                card = dict(
+                    id=-m.id,
+                    asin=m.asin,
+                    region="uk",
+                    title=m.title or m.title_key,
+                    title_key=m.title_key,
+                    author_key=m.author_key,
+                    authors=[m.author] if m.author else [],
+                    series="",
+                    series_pos="",
+                    rating=0.0,
+                    ratings=0,
+                    theme="",
+                )
+                weight = 0
+            out.append((weight, str(card["title"]).lower(), card))
+    finally:
+        if db is not None:
+            db.close()
+    out.sort(key=lambda x: (-x[0], x[1]))
+    return [item[2] for item in out]
+
+
+@router.get("/potential")
+def potential(s: Session = Depends(get_session)) -> list[dict]:
+    """Books marked potential (zero weight, not listened), widely read first then by title."""
+    return _marked_books(s, "potential")
+
+
+@router.get("/want")
+def want(s: Session = Depends(get_session)) -> list[dict]:
+    """Books marked want (to get / queued to listen to), widely read first then by title."""
+    return _marked_books(s, "want")
+
+
+@router.get("/book")
+def book_detail(
+    title_key: str,
+    author_key: str,
+    asin: str = "",
+    s: Session = Depends(get_session),
+) -> dict:
+    """Book details for expanding a row in Tick off: cover, synopsis, Audible metadata, and any local audio copies."""
+    card: dict | None = None
+    if (folder() / "recs.sqlite").exists():
+        with closing(index()) as db:
+            resolved = _resolve_card(db, title_key, author_key, asin=asin)
+            if resolved is not None:
+                card = resolved[0]
+    resolved_asin = (card or {}).get("asin") or asin
+    region = (card or {}).get("region") or ""
+    alt_title_keys = {title_main(card["title"])} if card and card.get("title") else set()
+    owned = marks.book_copies(s, title_key, author_key, asin=resolved_asin, alt_title_keys=alt_title_keys)
+    if not resolved_asin and owned["fallback_asins"]:
+        resolved_asin = owned["fallback_asins"][0]
+    aud_detail: dict | None = None
+    if resolved_asin:
+        aud = audible_db()
+        if aud is not None:
+            with closing(aud):
+                aud_detail = rank.audible_detail(aud, resolved_asin, region)
+    tm_row = None
+    if card is None and not owned["copies"]:
+        tm_row = next(
+            (
+                m
+                for m in marks.active(s)
+                if m.subject == "book" and m.title_key == title_key and m.author_key == author_key
+            ),
+            None,
+        )
+    fallback_title = (
+        (card or {}).get("title")
+        or (tm_row.title if tm_row else "")
+        or (owned["copies"][0]["label"] if owned["copies"] else title_key)
+    )
+    fallback_authors = (card or {}).get("authors") or ([tm_row.author] if tm_row and tm_row.author else [])
+    cover_url = owned["cover_url"] or (aud_detail["cover_url"] if aud_detail else "")
+    if aud_detail and aud_detail["synopsis"]:
+        synopsis = aud_detail["synopsis"]
+        synopsis_source = "Audible"
+    else:
+        synopsis = owned["synopsis"]
+        synopsis_source = owned["synopsis_source"]
+    return dict(
+        title=fallback_title,
+        subtitle=aud_detail["subtitle"] if aud_detail else "",
+        authors=fallback_authors,
+        narrators=aud_detail["narrators"] if aud_detail else [],
+        series=(card or {}).get("series") or "",
+        series_pos=(card or {}).get("series_pos") or "",
+        release_date=aud_detail["release_date"] if aud_detail else "",
+        publisher=aud_detail["publisher"] if aud_detail else "",
+        runtime_minutes=aud_detail["runtime_minutes"] if aud_detail else None,
+        rating=(card or {}).get("rating") or 0.0,
+        ratings=(card or {}).get("ratings") or 0,
+        theme=(card or {}).get("theme") or "",
+        asin=resolved_asin,
+        region=(aud_detail or {}).get("region") or region or "uk",
+        cover_url=cover_url,
+        synopsis=synopsis,
+        synopsis_source=synopsis_source,
+        copies=owned["copies"],
+    )
+
+
+@router.get("/book/reviews")
+def book_reviews(
+    title_key: str,
+    author_key: str,
+    asin: str = "",
+    s: Session = Depends(get_session),
+) -> dict:
+    """Community reviews (Hardcover and Audible) for a book, cached on disk in `reviews.sqlite`."""
+    store = reviews_store()
+    cached = store.stored(title_key, author_key)
+    if cached is not None:
+        return dict(reviews=cached)
+    card: dict | None = None
+    if (folder() / "recs.sqlite").exists():
+        with closing(index()) as db:
+            resolved = _resolve_card(db, title_key, author_key, asin=asin)
+            if resolved is not None:
+                card = resolved[0]
+    resolved_asin = (card or {}).get("asin") or asin
+    region = (card or {}).get("region") or ""
+    alt_title_keys = {title_main(card["title"])} if card and card.get("title") else set()
+    owned = marks.book_copies(s, title_key, author_key, asin=resolved_asin, alt_title_keys=alt_title_keys)
+    if owned["reviews"]:
+        return dict(reviews=owned["reviews"][: reviews.MAX_REVIEWS])
+    if not resolved_asin and owned["fallback_asins"]:
+        resolved_asin = owned["fallback_asins"][0]
+    title = (card or {}).get("title") or (owned["copies"][0]["label"] if owned["copies"] else title_key)
+    author = ((card or {}).get("authors") or [""])[0]
+    return dict(
+        reviews=store.fetch(title_key, author_key, title=title, author=author, asin=resolved_asin, region=region)
+    )
+
+
 @router.get("/to-get")
 def to_get(s: Session = Depends(get_session)) -> list[dict]:
     """The books marked to get that the library does not hold yet, the latest first."""
     with closing(index()) as db:
-        owned = on_shelf(s, db)[0]
+        owned = on_shelf(s, db, kinds=marks.SHELF_OWNED_KINDS).keys
         out = []
         for m in marks.active(s):
             key = (m.title_key, m.author_key)
@@ -198,14 +473,14 @@ def to_get_by_authors(per_author: int = 50, s: Session = Depends(get_session)) -
     stay, so they show as on the list; ones already judged or turned down do not."""
     with closing(index()) as db:
         rows = marks.active(s)
-        owned = on_shelf(s, db)[0]
+        shelf = on_shelf(s, db, kinds=marks.SHELF_OWNED_KINDS)
         wanted = _known_authors(rows)
         disliked = {m.author_key for m in rows if m.mark == "dislike"}
-        for _, author in sorted(owned):
+        for author in sorted(shelf.authors):
             if author not in disliked:
                 wanted.setdefault(author, "")
         judged = {(m.title_key, m.author_key) for m in rows if m.subject == "book" and m.mark != "want"}
-        return _by_known_authors(db, wanted, owned | judged, per_author)
+        return _by_known_authors(db, wanted, shelf.keys | judged, per_author)
 
 
 @router.get("/author")
@@ -221,7 +496,9 @@ def missed(per_author: int = 8, s: Session = Depends(get_session)) -> list[dict]
     """For each known author: what of theirs is neither marked nor on the shelf."""
     with closing(index()) as db:
         rows = marks.active(s)
-        have = {(m.title_key, m.author_key) for m in rows if m.subject == "book"} | on_shelf(s, db)[0]
+        have = {(m.title_key, m.author_key) for m in rows if m.subject == "book"} | on_shelf(
+            s, db, kinds=marks.SHELF_OWNED_KINDS
+        ).keys
         return _by_known_authors(db, _known_authors(rows), have, per_author)
 
 

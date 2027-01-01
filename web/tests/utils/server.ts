@@ -460,6 +460,18 @@ export const server = setupServer(
     matchState.decided.push(b); return HttpResponse.json({ ok: true, status: 'identified', retraining: false })
   }),
   http.post('/api/matches/retrain', () => { matchState.retrains++; return HttpResponse.json({ started: true }) }),
+  http.get('/api/recommend/potential', () => HttpResponse.json([])),
+  http.get('/api/recommend/want', () => HttpResponse.json([])),
+  http.get('/api/recommend/book/reviews', () => HttpResponse.json({ reviews: [] })),
+  http.get('/api/recommend/book', ({ request }) => {
+    const u = new URL(request.url)
+    return HttpResponse.json({
+      title: u.searchParams.get('title_key') ?? 'Book',
+      subtitle: '', authors: [], narrators: [], series: '', series_pos: '', release_date: '', publisher: '',
+      runtime_minutes: null, rating: 0, ratings: 0, theme: '', asin: u.searchParams.get('asin') ?? '', region: 'uk',
+      cover_url: '', synopsis: '', synopsis_source: '', copies: [],
+    })
+  }),
   http.get('/api/jobs/:id', () => HttpResponse.json({ state: 'done', result: {}, error: '' })),
   http.get('/api/ingest', () => HttpResponse.json(ingestFixture())),
   http.post('/api/ingest/run', () => HttpResponse.json({ queued: true })),
