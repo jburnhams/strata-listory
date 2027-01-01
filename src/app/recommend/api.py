@@ -175,10 +175,9 @@ def _resolve_card(
     return rank.card(db, found), int(row[0] or 0) if row else 0
 
 
-@router.get("/potential")
-def potential(s: Session = Depends(get_session)) -> list[dict]:
-    """Books marked potential (zero weight, not listened), widely read first then by title."""
-    rows = [m for m in marks.active(s) if m.subject == "book" and m.mark == "potential"]
+def _marked_books(s: Session, mark_name: str) -> list[dict]:
+    """Books with the given active mark, enriched from `recs.sqlite` where available, widely read first then by title."""
+    rows = [m for m in marks.active(s) if m.subject == "book" and m.mark == mark_name]
     if not rows:
         return []
     recs_path = folder() / "recs.sqlite"
@@ -214,6 +213,18 @@ def potential(s: Session = Depends(get_session)) -> list[dict]:
             db.close()
     out.sort(key=lambda x: (-x[0], x[1]))
     return [item[2] for item in out]
+
+
+@router.get("/potential")
+def potential(s: Session = Depends(get_session)) -> list[dict]:
+    """Books marked potential (zero weight, not listened), widely read first then by title."""
+    return _marked_books(s, "potential")
+
+
+@router.get("/want")
+def want(s: Session = Depends(get_session)) -> list[dict]:
+    """Books marked want (to get / queued to listen to), widely read first then by title."""
+    return _marked_books(s, "want")
 
 
 @router.get("/book")

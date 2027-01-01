@@ -38,6 +38,7 @@ function serve() {
     }),
     http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: [suggested], seeds: 1 })),
     http.get('/api/recommend/potential', () => HttpResponse.json([book])),
+    http.get('/api/recommend/want', () => HttpResponse.json([book])),
     http.get('/api/recommend/book', () => HttpResponse.json(ownedDetail)),
     http.get('/api/recommend/to-get/authors', () => HttpResponse.json([{ author_key: 'mara quill', name: 'Mara Quill', books: [book] }])),
     http.get('/api/recommend/to-get', () => HttpResponse.json(marks.some(m => m.mark === 'want') ? [book] : [])),
@@ -278,4 +279,23 @@ it('renders multiple audio copies without group links when group_id is null', as
   expect(await screen.findByText('Your audio copies')).toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'Copy A' })).toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'Copy B' })).toBeInTheDocument()
+})
+
+it('shows want books unchecked, ticks them read, expands details, and shows empty state when turned down', async () => {
+  const posted = serve()
+  server.use(
+    http.get('/api/recommend/marks', () => HttpResponse.json([
+      { id: 1, subject: 'book', title_key: 'salt roads', author_key: 'mara quill', mark: 'want', title: 'Salt Roads', author: 'Mara Quill', asin: 'B0AAAAAAA1' },
+    ])),
+  )
+  const { user } = setup(<TickOffPage />, { route: '/tick-off?tab=want' })
+  const box = await screen.findByRole('checkbox', { name: 'Salt Roads (Tides #2) by Mara Quill' })
+  expect(box).not.toBeChecked()
+  await user.click(screen.getByRole('button', { name: 'Salt Roads (Tides #2) by Mara Quill' }))
+  expect(await screen.findByText('A gripping mystery on the salt flats.')).toBeInTheDocument()
+  await user.click(box)
+  await waitFor(() => expect(posted).toEqual([expect.objectContaining({ mark: 'read', on: true })]))
+
+  await user.click(screen.getByRole('button', { name: 'Not interested: Salt Roads' }))
+  expect(await screen.findByText('No want books')).toBeInTheDocument()
 })

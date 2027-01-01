@@ -424,3 +424,7 @@ def test_potential_endpoint_merges_indexed_and_unindexed_marks_sorted_by_weight(
     assert out[0]["title_key"] == "salt roads" and out[0]["author_key"] == "mara quill"
     assert out[1]["id"] == -3 and out[1]["authors"] == ["Jane Doe"]
     assert out[2]["id"] == -1 and out[2]["asin"] == "X1"
+    rows.append(mark(5, "unindexed gamma", "jane doe", "Gamma Book", "Jane Doe", "", name="want"))
+    want_out = api.want(cast(Session, None))
+    assert [b["title"] for b in want_out] == ["Glass Orchard", "Gamma Book"]
+    assert want_out[0]["title_key"] == "glass orchard" and want_out[1]["id"] == -5

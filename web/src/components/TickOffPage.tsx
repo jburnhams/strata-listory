@@ -26,6 +26,16 @@ function Potential({ marking }: { marking: Marking }) {
   )
 }
 
+function Want({ marking }: { marking: Marking }) {
+  // fetched when the tab opens and left alone while ticking, so rows do not jump away under the pointer
+  const load = useLoad({ queryKey: ['taste', 'want'], queryFn: recommendApi.want, staleTime: 0, gcTime: 0 })
+  return (
+    <DataView state={load} isEmpty={d => !d.some(wanted(marking.marks))} skeleton={skeleton} empty={<EmptyState title="No want books">Books marked to get or queued to listen to appear here.</EmptyState>}>
+      {d => <TickList books={d} marking={marking} showAuthor />}
+    </DataView>
+  )
+}
+
 function TickRow({ b, marking, showAuthor }: { b: RecBook; marking: Marking; showAuthor: boolean }) {
   const [open, setOpen] = useState(false)
   const t = bookTarget(b)
@@ -146,8 +156,8 @@ export default function TickOffPage() {
   return (
     <div className="space-y-5">
       <PageHeader title="Tick off" scope="What you have read" finding={marked ? { text: `${format.count(marked, 'mark')} so far` } : undefined} />
-      <Tabs param="tab" label="List" items={[{ value: '', label: 'Probably read' }, { value: 'potential', label: 'Potential' }, { value: 'missed', label: 'Missed by your authors' }, { value: 'find', label: 'Find' }, { value: 'shelf', label: 'My shelf' }, { value: 'history', label: 'History' }]}>
-        {tab => tab === 'potential' ? <Potential marking={marking} /> : tab === 'shelf' ? <Shelf marking={marking} /> : tab === 'find' ? <Find marking={marking} /> : tab === 'missed' ? <Missed marking={marking} /> : tab === 'history' ? <History marking={marking} /> : <Probably marking={marking} />}
+      <Tabs param="tab" label="List" items={[{ value: '', label: 'Probably read' }, { value: 'potential', label: 'Potential' }, { value: 'want', label: 'Want' }, { value: 'missed', label: 'Missed by your authors' }, { value: 'find', label: 'Find' }, { value: 'shelf', label: 'My shelf' }, { value: 'history', label: 'History' }]}>
+        {tab => tab === 'potential' ? <Potential marking={marking} /> : tab === 'want' ? <Want marking={marking} /> : tab === 'shelf' ? <Shelf marking={marking} /> : tab === 'find' ? <Find marking={marking} /> : tab === 'missed' ? <Missed marking={marking} /> : tab === 'history' ? <History marking={marking} /> : <Probably marking={marking} />}
       </Tabs>
     </div>
   )
