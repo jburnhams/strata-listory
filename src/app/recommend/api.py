@@ -230,7 +230,7 @@ def suggestions(
             kept = store.stored(row[1], row[2]) if row else None
             if row and kept:
                 sims[row[0]] = audiblesims.resolve(db, kept, m.author_key)
-    known = {m.author_key for m in mine} | shelf.authors | {k[1] for k in shelf.keys if marks.is_author_name(k[1])}
+    known = {m.author_key for m in mine} | shelf.authors
     books = rank.suggest(db, mine, sims, known, shelf.keys, style, min(max(limit, 1), 200))
     db.close()
     seeds = sum(1 for m in mine if m.mark in ("favourite", "like", "want"))

@@ -280,6 +280,18 @@ it('shows empty state on Potential tab when books are turned down', async () => 
   expect(await screen.findByText('No potential books')).toBeInTheDocument()
 })
 
+it('omits " by " when an unindexed book has no author', async () => {
+  serve()
+  server.use(
+    http.get('/api/recommend/potential', () => HttpResponse.json([
+      { ...book, id: -99, title: 'Unindexed Title', title_key: 'unindexed title', author_key: 'unknown', authors: [], series: '', series_pos: '' },
+    ])),
+  )
+  setup(<TickOffPage />, { route: '/tick-off?tab=potential' })
+  expect(await screen.findByRole('checkbox', { name: 'Unindexed Title' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Unindexed Title' })).toBeInTheDocument()
+})
+
 it('expands book details with local cover, synopsis, and audio copy metadata in Probably read and Potential', async () => {
   serve()
   const { user } = setup(<TickOffPage />)

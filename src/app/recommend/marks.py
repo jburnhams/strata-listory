@@ -72,10 +72,6 @@ def author_keys(raw: str) -> list[str]:
         key = person_key(p)
         if key and key not in out:
             out.append(key)
-    if not out:
-        fallback = person_key(cleaned)
-        if fallback:
-            out.append(fallback)
     return out
 
 

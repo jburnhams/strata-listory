@@ -40,7 +40,7 @@ function TickRow({ b, marking, showAuthor }: { b: RecBook; marking: Marking; sho
   const [open, setOpen] = useState(false)
   const t = bookTarget(b)
   const verdict = marking.marks.find(m => m.mark !== 'favourite' && same(m, t))?.mark
-  const rowLabel = `${b.title}${b.series && b.series_pos ? ` (${b.series} #${b.series_pos})` : ''}${showAuthor ? ` by ${b.authors[0] ?? ''}` : ''}`
+  const rowLabel = `${b.title}${b.series && b.series_pos ? ` (${b.series} #${b.series_pos})` : ''}${showAuthor && b.authors[0] ? ` by ${b.authors[0]}` : ''}`
   return (
     <li className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">

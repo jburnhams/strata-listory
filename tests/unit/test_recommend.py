@@ -555,15 +555,169 @@ def test_shelf_matching_handles_narrators_variants_asins_umbrella_works_and_non_
         "Rumpole: Three",
     ]
 
-    # Pure helper edge cases
+    # Pure helper edge cases (including rejecting role-labelled credits and placeholders)
     assert marks.author_keys("") == []
     assert marks.author_keys("Adrian West - translator") == ["adrian west"]
+    assert marks.author_keys("Benjamin Labatut, Adrian West - translator") == ["benjamin labatut", "adrian west"]
     assert marks.author_keys("Salt, read by Ada Penn") == ["salt"]
+    assert marks.author_keys("Narrated by Ada Penn") == []
+    assert marks.author_keys("Read by Ada Penn") == []
+    assert marks.author_keys("Performed by Full Cast") == []
+    assert marks.author_keys("Ada Penn (translator)") == []
+    assert marks.author_keys("Various Artists") == []
     assert marks.title_variants("") == []
     assert marks.title_variants("The Black Echo (Harry Bosch)") == ["The Black Echo (Harry Bosch)", "The Black Echo"]
     assert marks.is_author_name("Mara Quill") is True
     assert marks.is_author_name("Adrian West - translator") is False
     assert marks.is_author_name("A Full Cast") is False
+
+    # suggestions(style="explore") excludes book authors from known, not non-book (play) authors
+    monkeypatch.setattr(api, "sims_store", lambda: audiblesims.Sims(tmp_path / "sims.sqlite"))
+    marks_rows[:] = [mark("salt roads", "mara quill", "like")]
+    monkeypatch.setattr(
+        api.marks,
+        "shelf",
+        shelf_of([marks.ShelfItem(kind="play", own_titles=("Glass Orchard",), authors=("Ines Varga",))]),
+    )
+    explore_play = [b["title"] for b in api.suggestions(style="explore", s=s)["books"]]
+    assert "Glass Orchard" not in explore_play
+    assert "Glass Harvest" in explore_play
+    monkeypatch.setattr(
+        api.marks,
+        "shelf",
+        shelf_of([marks.ShelfItem(kind="book", own_titles=("Glass Orchard",), authors=("Ines Varga",))]),
+    )
+    explore_book = [b["title"] for b in api.suggestions(style="explore", s=s)["books"]]
+    assert "Glass Harvest" not in explore_book
+
+
+def test_book_detail_merges_recs_audible_copies_and_mark_fallbacks(recs, tmp_path, monkeypatch):
+    recs_dir = tmp_path / "rec"
+    recs_dir.mkdir()
+    recs_path = _copy_recs_db(recs, recs_dir)
+    aud_path = tmp_path / "audible.sqlite"
+    aud = sqlite3.connect(aud_path)
+    aud.execute(
+        "create table product (asin text, region text, subtitle text, runtime_min integer, release_date text, publisher text, raw)"
+    )
+    aud.execute(
+        "insert into product values (?,?,?,?,?,?,?)",
+        (
+            "A1",
+            "uk",
+            "Book One Sub",
+            480,
+            "2021-03-10",
+            "Quill Press",
+            json.dumps(
+                dict(
+                    product_images={"500": "https://img/audible.jpg"},
+                    publisher_summary="<p>Audible synopsis</p>",
+                    narrators=[{"name": "Ada Penn"}],
+                )
+            ),
+        ),
+    )
+    aud.execute(
+        "insert into product values (?,?,?,?,?,?,?)",
+        (
+            "FALLBACK1",
+            "uk",
+            "",
+            0,
+            "",
+            "",
+            json.dumps(dict(product_images={"500": "https://img/fallback.jpg"})),
+        ),
+    )
+    aud.commit()
+    aud.close()
+
+    monkeypatch.setattr(api, "folder", lambda: recs_dir)
+    monkeypatch.setattr(api, "index", lambda: rank.connect(str(recs_path)))
+    monkeypatch.setattr(api, "audible_db", lambda: rank.connect(str(aud_path)))
+    s = cast(Session, None)
+
+    # 1. Owned and indexed: local cover wins over Audible; Audible synopsis wins over enrichment.
+    copy = dict(listen_id=10, label="Salt Roads", status="identified", minutes=480, files=[])
+    monkeypatch.setattr(
+        api.marks,
+        "book_copies",
+        lambda *a, **kw: dict(
+            cover_url="/covers/local.jpg",
+            synopsis="Enrichment synopsis",
+            synopsis_source="Hardcover",
+            reviews=[],
+            copies=[copy],
+            fallback_asins=["FALLBACK1"],
+        ),
+    )
+    d1 = api.book_detail("salt roads", "mara quill", s=s)
+    assert d1["title"] == "Salt Roads"
+    assert d1["subtitle"] == "Book One Sub"
+    assert d1["authors"] == ["Mara Quill"]
+    assert d1["narrators"] == ["Ada Penn"]
+    assert d1["runtime_minutes"] == 480
+    assert d1["release_date"] == "2021-03-10"
+    assert d1["publisher"] == "Quill Press"
+    assert d1["cover_url"] == "/covers/local.jpg"
+    assert d1["synopsis"] == "Audible synopsis"
+    assert d1["synopsis_source"] == "Audible"
+    assert d1["copies"] == [copy]
+
+    # 2. Fallback ASIN feeds Audible lookup; Audible cover used when local is empty; enrichment synopsis kept when Audible has none.
+    monkeypatch.setattr(
+        api.marks,
+        "book_copies",
+        lambda *a, **kw: dict(
+            cover_url="",
+            synopsis="Enrichment synopsis",
+            synopsis_source="Hardcover",
+            reviews=[],
+            copies=[],
+            fallback_asins=["FALLBACK1"],
+        ),
+    )
+    monkeypatch.setattr(api.marks, "active", lambda s: [])
+    d2 = api.book_detail("unindexed book", "some author", s=s)
+    assert d2["asin"] == "FALLBACK1"
+    assert d2["cover_url"] == "https://img/fallback.jpg"
+    assert d2["synopsis"] == "Enrichment synopsis"
+    assert d2["synopsis_source"] == "Hardcover"
+    assert d2["title"] == "unindexed book"
+    assert d2["authors"] == []
+
+    # 3. Missing recs.sqlite and audible.sqlite: falls back to TasteMark title and author.
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    monkeypatch.setattr(api, "folder", lambda: empty_dir)
+    monkeypatch.setattr(api, "audible_db", lambda: None)
+    monkeypatch.setattr(
+        api.marks,
+        "book_copies",
+        lambda *a, **kw: dict(cover_url="", synopsis="", synopsis_source="", reviews=[], copies=[], fallback_asins=[]),
+    )
+    monkeypatch.setattr(
+        api.marks,
+        "active",
+        lambda s: [
+            SimpleNamespace(
+                subject="book",
+                title_key="lost harbour",
+                author_key="sam cole",
+                mark="potential",
+                title="Lost Harbour",
+                author="Sam Cole",
+                asin="",
+            )
+        ],
+    )
+    d3 = api.book_detail("lost harbour", "sam cole", s=s)
+    assert d3["title"] == "Lost Harbour"
+    assert d3["authors"] == ["Sam Cole"]
+    assert d3["cover_url"] == ""
+    assert d3["synopsis"] == ""
+    assert d3["copies"] == []
 
 
 def test_potential_mark_has_zero_weight_and_hides_the_book_from_suggestions(recs):
