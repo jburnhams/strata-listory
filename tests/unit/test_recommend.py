@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from sqlalchemy.orm import Session
 
-from app.recommend import api, audiblesims, build, catalogue, rank, sources
+from app.recommend import api, audiblesims, build, catalogue, rank, reviews, sources
 
 # (asin, title, author, series, position)
 BOOKS = [
@@ -190,6 +190,14 @@ def test_the_obvious_screen_keeps_known_authors_and_exploring_does_not(recs):
 def test_a_later_book_in_a_series_says_where_to_start(recs):
     third = rank.card(recs, rank.book_id(recs, ("glass harvest", "ines varga")))
     assert rank.series_start(recs, third) == "Glass Orchard"
+    first = rank.series_start_book(recs, third)
+    assert first is not None and first["asin"] == "A2" and first["title_key"] == "glass orchard"
+    assert rank.series_start_book(recs, first) is None
+    standalone = rank.card(recs, rank.book_id(recs, ("salt roads", "mara quill")))
+    assert rank.series_start_book(recs, standalone) is None
+    books = rank.suggest(recs, [SALT], {}, set(), set(), "obvious")
+    harvest = next(b for b in books if b["title"] == "Glass Harvest")
+    assert harvest["start_with"] == "Glass Orchard" and harvest["start_with_book"]["asin"] == "A2"
 
 
 def test_a_stopped_build_carries_on_from_the_kept_likes_and_blocks(tmp_path, monkeypatch):
@@ -428,3 +436,123 @@ def test_potential_endpoint_merges_indexed_and_unindexed_marks_sorted_by_weight(
     want_out = api.want(cast(Session, None))
     assert [b["title"] for b in want_out] == ["Glass Orchard", "Gamma Book"]
     assert want_out[0]["title_key"] == "glass orchard" and want_out[1]["id"] == -5
+
+
+def test_reviews_store_caches_only_cacheable_results_and_normalizes(tmp_path):
+    calls = []
+
+    def fetcher(title, author, asin, region):
+        calls.append((title, author, asin, region))
+        if title == "Flaky":
+            return [], False
+        return [
+            dict(
+                source="hardcover",
+                label="Hardcover",
+                user="Ada",
+                rating=4.5,
+                title="",
+                text="Great",
+                spoilers=False,
+                likes=3,
+                date="2025-01-01",
+                url="",
+            )
+        ], True
+
+    store = reviews.Reviews(tmp_path / "reviews.sqlite", fetcher)
+    assert store.fetch("flaky", "ann", title="Flaky") == []
+    assert store.fetch("flaky", "ann", title="Flaky") == []
+    assert len(calls) == 2
+
+    first = store.fetch("salt roads", "mara quill", title="Salt Roads", author="Mara Quill", asin="A1", region="uk")
+    second = store.fetch("salt roads", "mara quill", title="Salt Roads", author="Mara Quill", asin="A1", region="uk")
+    assert first == second and len(first) == 1 and len(calls) == 3
+
+    # _normalize_reviews skips blanks, deduplicates, sorts by likes desc, and caps at MAX_REVIEWS
+    from app.enrichment import sources as enr_sources
+
+    raw_results = [
+        enr_sources.Result(
+            source="hardcover",
+            url="https://hc/1",
+            reviews=[
+                dict(user="Blank", text="   ", likes=99),
+                dict(user="Dup1", text="Same text here", likes=10),
+                dict(user="Dup2", text="  same   text here ", likes=1),
+                *[dict(user=f"U{i}", text=f"Review body {i}", likes=i) for i in range(10)],
+            ],
+        ),
+        enr_sources.Result(
+            source="audible", url="https://aud/1", reviews=[dict(user="Aud", text="Audio note", likes=50)]
+        ),
+    ]
+    normed = reviews._normalize_reviews(raw_results)
+    assert len(normed) == reviews.MAX_REVIEWS
+    assert normed[0]["user"] == "Aud" and normed[0]["label"] == "Audible"
+    assert normed[1]["user"] == "Dup1" and normed[1]["label"] == "Hardcover"
+    assert all(r["user"] not in ("Blank", "Dup2") for r in normed)
+
+
+def test_reviews_fetch_online_falls_back_uk_to_us_and_marks_all_errors_uncacheable(monkeypatch):
+    from app.enrichment import sources as enr_sources
+
+    hc_result = enr_sources.Result(
+        source="hardcover",
+        url="https://hardcover.app/books/x",
+        reviews=[dict(user="MrH", rating=4, text="Good read", spoilers=False, likes=5, date="2024-02-01")],
+    )
+    monkeypatch.setattr(enr_sources, "hardcover", lambda ctx: ([hc_result], dict(status="found")))
+
+    seen_urls = []
+
+    class FakeResp:
+        def __init__(self, status, body=None, limited=False):
+            self.status = status
+            self.ok = 200 <= status < 300
+            self.limited = limited
+            self._body = body
+
+        def json(self):
+            if isinstance(self._body, Exception):
+                raise self._body
+            return self._body
+
+    def fake_get(url):
+        seen_urls.append(url)
+        if "audible.co.uk" in url:
+            return FakeResp(404)
+        return FakeResp(
+            200,
+            dict(
+                product=dict(
+                    customer_reviews=[
+                        dict(
+                            author_display_name="Bob",
+                            title="Nice",
+                            body="Solid listen",
+                            ratings=dict(overall_rating=5),
+                            helpful_votes=9,
+                        )
+                    ]
+                )
+            ),
+        )
+
+    monkeypatch.setattr(reviews.net, "get", fake_get)
+    got, cacheable = reviews.fetch_online("Salt Roads", "Mara Quill", asin="A1", region="uk")
+    assert cacheable is True
+    assert any("audible.co.uk" in u for u in seen_urls) and any("audible.com" in u for u in seen_urls)
+    assert [r["user"] for r in got] == ["Bob", "MrH"]
+
+    # Bad JSON + Hardcover error => uncacheable
+    monkeypatch.setattr(enr_sources, "hardcover", lambda ctx: ([], dict(status="error")))
+    monkeypatch.setattr(reviews.net, "get", lambda url: FakeResp(200, ValueError("bad json")))
+    got_err, cacheable_err = reviews.fetch_online("Salt Roads", "Mara Quill", asin="A1", region="us")
+    assert got_err == [] and cacheable_err is False
+
+    # Audible HTTP error (rate limited) + Hardcover skipped => uncacheable
+    monkeypatch.setattr(enr_sources, "hardcover", lambda ctx: ([], dict(status="skipped")))
+    monkeypatch.setattr(reviews.net, "get", lambda url: FakeResp(429, limited=True))
+    _, cacheable_lim = reviews.fetch_online("Salt Roads", "Mara Quill", asin="A1", region="us")
+    assert cacheable_lim is False

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app import settings
 from app.identify.textkeys import people, person_key, title_main
-from app.recommend import audiblesims, marks, rank
+from app.recommend import audiblesims, marks, rank, reviews
 from app.store.api import get_session
 
 router = APIRouter(prefix="/api/recommend")
@@ -56,6 +56,10 @@ def audible_db() -> sqlite3.Connection | None:
 
 def sims_store() -> audiblesims.Sims:
     return audiblesims.Sims(folder() / "sims.sqlite")
+
+
+def reviews_store() -> reviews.Reviews:
+    return reviews.Reviews(folder() / "reviews.sqlite")
 
 
 class MarkIn(BaseModel):
@@ -295,6 +299,39 @@ def book_detail(
         synopsis=synopsis,
         synopsis_source=synopsis_source,
         copies=owned["copies"],
+    )
+
+
+@router.get("/book/reviews")
+def book_reviews(
+    title_key: str,
+    author_key: str,
+    asin: str = "",
+    s: Session = Depends(get_session),
+) -> dict:
+    """Community reviews (Hardcover and Audible) for a book, cached on disk in `reviews.sqlite`."""
+    store = reviews_store()
+    cached = store.stored(title_key, author_key)
+    if cached is not None:
+        return dict(reviews=cached)
+    card: dict | None = None
+    if (folder() / "recs.sqlite").exists():
+        with closing(index()) as db:
+            resolved = _resolve_card(db, title_key, author_key, asin=asin)
+            if resolved is not None:
+                card = resolved[0]
+    resolved_asin = (card or {}).get("asin") or asin
+    region = (card or {}).get("region") or ""
+    alt_title_keys = {title_main(card["title"])} if card and card.get("title") else set()
+    owned = marks.book_copies(s, title_key, author_key, asin=resolved_asin, alt_title_keys=alt_title_keys)
+    if owned["reviews"]:
+        return dict(reviews=owned["reviews"][: reviews.MAX_REVIEWS])
+    if not resolved_asin and owned["fallback_asins"]:
+        resolved_asin = owned["fallback_asins"][0]
+    title = (card or {}).get("title") or (owned["copies"][0]["label"] if owned["copies"] else title_key)
+    author = ((card or {}).get("authors") or [""])[0]
+    return dict(
+        reviews=store.fetch(title_key, author_key, title=title, author=author, asin=resolved_asin, region=region)
     )
 
 

@@ -462,6 +462,7 @@ export const server = setupServer(
   http.post('/api/matches/retrain', () => { matchState.retrains++; return HttpResponse.json({ started: true }) }),
   http.get('/api/recommend/potential', () => HttpResponse.json([])),
   http.get('/api/recommend/want', () => HttpResponse.json([])),
+  http.get('/api/recommend/book/reviews', () => HttpResponse.json({ reviews: [] })),
   http.get('/api/recommend/book', ({ request }) => {
     const u = new URL(request.url)
     return HttpResponse.json({

@@ -45,7 +45,56 @@ export function Toggle({ target, name, label, marks, load, mark }: { target: Tas
   return <Button size="sm" variant={on ? 'default' : 'outline'} disabled={load.status !== 'ready'} aria-pressed={on} aria-label={`${label}: ${target.title || target.author}`} onClick={() => mark(target, name, !on)}>{label}</Button>
 }
 
-export function BookDetailsPanel({ target }: { target: TasteTarget }) {
+function BookReviewsSection({ target }: { target: TasteTarget }) {
+  const [revealedSpoilers, setRevealedSpoilers] = useState<Record<number, boolean>>({})
+  const load = useLoad({
+    queryKey: ['taste', 'book-reviews', target.title_key, target.author_key, target.asin],
+    queryFn: () => recommendApi.reviews(target.title_key, target.author_key, target.asin),
+  })
+  return (
+    <div className="space-y-2 border-t border-border pt-2">
+      <DataView
+        state={load}
+        isEmpty={d => d.reviews.length === 0}
+        skeleton={<Skeleton className="h-16 w-full" />}
+        empty={<p className="type-caption text-muted-foreground">No reviews found.</p>}
+      >
+        {d => (
+          <>
+            <h3 className="type-label text-muted-foreground">Reviews ({d.reviews.length})</h3>
+            <ul className="space-y-2.5">
+              {d.reviews.map((rev, i) => (
+                <li key={`${rev.source}-${i}`} className="rounded-control border border-border/60 bg-muted/15 p-2.5 type-body-sm">
+                  <div className="mb-1 flex flex-wrap items-baseline gap-2 type-caption text-muted-foreground">
+                    <span className="font-medium text-foreground">{rev.user}</span>
+                    {rev.rating != null && <span>{rev.rating}★</span>}
+                    {rev.date && <span>{rev.date}</span>}
+                    {rev.likes > 0 && <span>{rev.likes} likes</span>}
+                    <span>· {rev.url ? <a href={rev.url} target="_blank" rel="noreferrer" className="underline">{rev.label}</a> : rev.label}</span>
+                  </div>
+                  {rev.title && <p className="mb-1 font-medium">{rev.title}</p>}
+                  {rev.spoilers && !revealedSpoilers[i] ? (
+                    <button
+                      type="button"
+                      onClick={() => setRevealedSpoilers(s => ({ ...s, [i]: true }))}
+                      className="type-caption underline text-muted-foreground"
+                    >
+                      Contains spoilers — show review
+                    </button>
+                  ) : (
+                    <p className="whitespace-pre-line">{rev.text.length > 700 ? `${rev.text.slice(0, 700)}…` : rev.text}</p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </DataView>
+    </div>
+  )
+}
+
+export function BookDetailsPanel({ target, showReviews = false }: { target: TasteTarget; showReviews?: boolean }) {
   const load = useLoad({
     queryKey: ['taste', 'book', target.title_key, target.author_key, target.asin],
     queryFn: () => recommendApi.book(target.title_key, target.author_key, target.asin),
@@ -121,6 +170,7 @@ export function BookDetailsPanel({ target }: { target: TasteTarget }) {
                 ))}
               </div>
             )}
+            {showReviews && <BookReviewsSection target={target} />}
           </div>
         )}
       </DataView>
@@ -128,28 +178,51 @@ export function BookDetailsPanel({ target }: { target: TasteTarget }) {
   )
 }
 
-export function BookCard({ book, marking, expandable = false }: { book: RecBook | Suggested; marking: Marking; expandable?: boolean }) {
+export function BookCard({ book, marking, expandable = false, showReviews = false }: { book: RecBook | Suggested; marking: Marking; expandable?: boolean; showReviews?: boolean }) {
   const [open, setOpen] = useState(false)
+  const [showStartWith, setShowStartWith] = useState(false)
   const target = bookTarget(book)
   const s = 'because' in book ? book : null
   return (
-    <Card>
-      <p>
-        {expandable
-          ? <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)} className="text-left underline">{book.title}</button>
-          : <a className="underline" href={storeLink(book)} target="_blank" rel="noreferrer">{book.title}</a>}{' '}
-        <span className="text-muted-foreground">by {book.authors.join(', ')}</span>
-      </p>
-      <p className="type-caption text-muted-foreground">{[book.series && `${book.series}${book.series_pos ? ` #${book.series_pos}` : ''}`, book.rating ? `${book.rating.toFixed(1)} from ${format.count(book.ratings, 'rating')}` : '', book.theme].filter(Boolean).join(' · ')}</p>
-      {s?.start_with && <p className="type-body-sm"><Status tone="info">{`Start with ${s.start_with}`}</Status></p>}
-      {s && s.because.length > 0 && <p className="type-body-sm">{s.because.map(b => `${b.seed}: ${b.routes.map(r => ROUTE[r] ?? r).join(', ')}`).join('. ')}</p>}
-      <div className="mt-2 flex flex-wrap gap-1">
-        {VERDICTS.map(([name, label]) => <Toggle key={name} target={target} name={name} label={label} {...marking} />)}
-        <Toggle target={target} name="favourite" label="Favourite" {...marking} />
-        <Toggle target={authorTarget(book.author_key, book.authors[0] ?? '')} name="favourite" label="Favourite author" {...marking} />
-      </div>
-      {expandable && open && <BookDetailsPanel target={target} />}
-    </Card>
+    <>
+      <Card>
+        <p>
+          {expandable
+            ? <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)} className="text-left underline">{book.title}</button>
+            : <a className="underline" href={storeLink(book)} target="_blank" rel="noreferrer">{book.title}</a>}{' '}
+          <span className="text-muted-foreground">by {book.authors.join(', ')}</span>
+        </p>
+        <p className="type-caption text-muted-foreground">{[book.series && `${book.series}${book.series_pos ? ` #${book.series_pos}` : ''}`, book.rating ? `${book.rating.toFixed(1)} from ${format.count(book.ratings, 'rating')}` : '', book.theme].filter(Boolean).join(' · ')}</p>
+        {s?.start_with && (
+          <p className="type-body-sm">
+            {s.start_with_book ? (
+              <button
+                type="button"
+                aria-expanded={showStartWith}
+                onClick={() => setShowStartWith(v => !v)}
+                className="cursor-pointer text-left underline-offset-2 hover:underline"
+              >
+                <Status tone="info">{`Start with ${s.start_with}`}</Status>
+              </button>
+            ) : (
+              <Status tone="info">{`Start with ${s.start_with}`}</Status>
+            )}
+          </p>
+        )}
+        {s && s.because.length > 0 && <p className="type-body-sm">{s.because.map(b => `${b.seed}: ${b.routes.map(r => ROUTE[r] ?? r).join(', ')}`).join('. ')}</p>}
+        <div className="mt-2 flex flex-wrap gap-1">
+          {VERDICTS.map(([name, label]) => <Toggle key={name} target={target} name={name} label={label} {...marking} />)}
+          <Toggle target={target} name="favourite" label="Favourite" {...marking} />
+          <Toggle target={authorTarget(book.author_key, book.authors[0] ?? '')} name="favourite" label="Favourite author" {...marking} />
+        </div>
+        {expandable && open && <BookDetailsPanel target={target} showReviews={showReviews} />}
+      </Card>
+      {showStartWith && s?.start_with_book && (
+        <div className="ml-4 border-l-2 border-border pl-3">
+          <BookCard book={s.start_with_book} marking={marking} expandable={expandable} showReviews={showReviews} />
+        </div>
+      )}
+    </>
   )
 }
 

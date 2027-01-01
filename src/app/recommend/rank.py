@@ -183,22 +183,31 @@ def suggest(
             seeds[seed].add(route)
         book["score"] = round(total, 3)
         book["because"] = [dict(seed=k, routes=sorted(v)) for k, v in list(seeds.items())[:2]]
-        book["start_with"] = series_start(db, book)
+        first = series_start_book(db, book)
+        book["start_with"] = str(first["title"]) if first else ""
+        book["start_with_book"] = first
         out.append(book)
         if len(out) >= limit:
             break
     return out
 
 
-def series_start(db: sqlite3.Connection, book: Mapping[str, Any]) -> str:
-    """The first book of the series, when the suggestion is a later one."""
+def series_start_book(db: sqlite3.Connection, book: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The first book of the series as a full card, when the suggestion is a later one."""
     if not book["series"] or str(book["series_pos"]) in ("", "1"):
-        return ""
+        return None
     row = db.execute(
-        "select title from book where author_key = ? and series = ? and series_pos = '1'",
+        "select id from book where author_key = ? and series = ? and series_pos = '1' "
+        "order by likers + ratings desc limit 1",
         (book["author_key"], book["series"]),
     ).fetchone()
-    return row[0] if row else ""
+    return card(db, row[0]) if row else None
+
+
+def series_start(db: sqlite3.Connection, book: Mapping[str, Any]) -> str:
+    """The first book of the series, when the suggestion is a later one."""
+    first = series_start_book(db, book)
+    return str(first["title"]) if first else ""
 
 
 def by_author(db: sqlite3.Connection, author_key: str, limit: int = 200) -> list[dict[str, Any]]:

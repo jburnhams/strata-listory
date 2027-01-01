@@ -149,7 +149,7 @@ def book_copies(
         )
     )
     if not live_rows:
-        return dict(cover_url="", synopsis="", synopsis_source="", copies=[], fallback_asins=[])
+        return dict(cover_url="", synopsis="", synopsis_source="", reviews=[], copies=[], fallback_asins=[])
     by_id = {l.id: l for l in live_rows}
     live_ids = list(by_id)
 
@@ -235,7 +235,7 @@ def book_copies(
             matched_ids.append(lid)
 
     if not matched_ids:
-        return dict(cover_url="", synopsis="", synopsis_source="", copies=[], fallback_asins=[])
+        return dict(cover_url="", synopsis="", synopsis_source="", reviews=[], copies=[], fallback_asins=[])
 
     matched_ids.sort(key=lambda lid: (by_id[lid].status == "processed", lid), reverse=True)
 
@@ -264,17 +264,22 @@ def book_copies(
 
     synopsis = ""
     synopsis_source = ""
+    enr_reviews: list[dict[str, Any]] = []
     summaries = enrichment_run.summary_for_listens(s, matched_ids)
     for lid in matched_ids:
         enr = summaries.get(lid) or {}
-        if enr.get("summary"):
-            synopsis = str(enr["summary"])
-            synopsis_source = "Summary"
-            break
-        syns = enr.get("synopses") or []
-        if syns and syns[0].get("text"):
-            synopsis = str(syns[0]["text"])
-            synopsis_source = str(syns[0].get("label") or syns[0].get("source") or "")
+        if not enr_reviews and enr.get("reviews"):
+            enr_reviews = list(enr["reviews"])
+        if not synopsis:
+            if enr.get("summary"):
+                synopsis = str(enr["summary"])
+                synopsis_source = "Summary"
+            else:
+                syns = enr.get("synopses") or []
+                if syns and syns[0].get("text"):
+                    synopsis = str(syns[0]["text"])
+                    synopsis_source = str(syns[0].get("label") or syns[0].get("source") or "")
+        if synopsis and enr_reviews:
             break
 
     inputs_by_lid: dict[int, list[ListenPart]] = defaultdict(list)
@@ -379,6 +384,7 @@ def book_copies(
         cover_url=cover_url,
         synopsis=synopsis,
         synopsis_source=synopsis_source,
+        reviews=enr_reviews,
         copies=copies,
         fallback_asins=fallback_asins,
     )

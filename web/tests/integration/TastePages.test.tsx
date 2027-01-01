@@ -9,7 +9,8 @@ import { setup, screen, waitFor } from '../utils/render'
 import { server } from '../utils/server'
 
 const book = { id: 1, asin: 'B0AAAAAAA1', region: 'uk', title: 'Salt Roads', title_key: 'salt roads', author_key: 'mara quill', authors: ['Mara Quill'], series: 'Tides', series_pos: '2', rating: 4.5, ratings: 900, theme: 'Crime' }
-const suggested = { ...book, score: 1.2, start_with: 'Glass Orchard', because: [{ seed: 'The Orchard', routes: ['also', 'alike'] }] }
+const firstBook = { id: 2, asin: 'B0AAAAAAA2', region: 'uk', title: 'Glass Orchard', title_key: 'glass orchard', author_key: 'mara quill', authors: ['Mara Quill'], series: 'Tides', series_pos: '1', rating: 4.7, ratings: 1200, theme: 'Crime' }
+const suggested = { ...book, score: 1.2, start_with: 'Glass Orchard', start_with_book: firstBook, because: [{ seed: 'The Orchard', routes: ['also', 'alike'] }] }
 const ownedDetail = {
   title: 'Salt Roads', subtitle: 'Book Two', authors: ['Mara Quill'], narrators: ['Ada Penn'], series: 'Tides', series_pos: '2',
   release_date: '2022-05-01', publisher: 'Tide Press', runtime_minutes: 620, rating: 4.5, ratings: 900, theme: 'Crime',
@@ -39,6 +40,7 @@ function serve() {
     http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: [suggested], seeds: 1 })),
     http.get('/api/recommend/potential', () => HttpResponse.json([book])),
     http.get('/api/recommend/want', () => HttpResponse.json([book])),
+    http.get('/api/recommend/book/reviews', () => HttpResponse.json({ reviews: [] })),
     http.get('/api/recommend/book', () => HttpResponse.json(ownedDetail)),
     http.get('/api/recommend/to-get/authors', () => HttpResponse.json([{ author_key: 'mara quill', name: 'Mara Quill', books: [book] }])),
     http.get('/api/recommend/to-get', () => HttpResponse.json(marks.some(m => m.mark === 'want') ? [book] : [])),
@@ -140,10 +142,73 @@ it('says what to do when there is nothing yet', async () => {
 it('lists books with no series, rating or theme plainly', async () => {
   serve()
   const bare = { ...suggested, series: '', series_pos: '', rating: 0, theme: '', start_with: '', because: [{ seed: 'Lune', routes: ['other'] }], region: 'us' }
-  server.use(http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: [bare], seeds: 2 })))
-  setup(<DiscoverPage />)
+  server.use(
+    http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: [bare], seeds: 2 })),
+    http.get('/api/recommend/book', () => HttpResponse.json({ ...ownedDetail, region: 'us', copies: [] })),
+  )
+  const { user } = setup(<DiscoverPage />)
   expect(await screen.findByRole('heading', { name: 'Other' })).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: 'Salt Roads' })).toHaveAttribute('href', 'https://www.audible.com/pd/B0AAAAAAA1')
+  await user.click(screen.getByRole('button', { name: 'Salt Roads' }))
+  expect(await screen.findByRole('link', { name: 'Audible' })).toHaveAttribute('href', 'https://www.audible.com/pd/B0AAAAAAA1')
+  expect(await screen.findByText('No reviews found.')).toBeInTheDocument()
+})
+
+it('expands book details with community reviews, spoiler reveal, and truncation on Discover', async () => {
+  serve()
+  const longText = 'A'.repeat(720)
+  server.use(
+    http.get('/api/recommend/book/reviews', () => HttpResponse.json({
+      reviews: [
+        { source: 'hardcover', label: 'Hardcover', user: 'MrH', rating: 4.5, title: 'Loved it', text: longText, spoilers: false, likes: 12, date: '2025-02-01', url: 'https://hardcover.app/books/salt' },
+        { source: 'audible', label: 'Audible', user: 'Listener', rating: null, title: '', text: 'Secret ending revealed!', spoilers: true, likes: 0, date: '', url: '' },
+      ],
+    })),
+  )
+  const { user } = setup(<DiscoverPage />)
+  await user.click(await screen.findByRole('button', { name: 'Salt Roads' }))
+  expect(await screen.findByText('A gripping mystery on the salt flats.')).toBeInTheDocument()
+  expect(await screen.findByText('Reviews (2)')).toBeInTheDocument()
+  expect(screen.getByText('MrH')).toBeInTheDocument()
+  expect(screen.getByText('Loved it')).toBeInTheDocument()
+  expect(screen.getByText('12 likes')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Hardcover' })).toHaveAttribute('href', 'https://hardcover.app/books/salt')
+  expect(screen.getByText(`${'A'.repeat(700)}…`)).toBeInTheDocument()
+  expect(screen.queryByText('Secret ending revealed!')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Contains spoilers — show review' }))
+  expect(screen.getByText('Secret ending revealed!')).toBeInTheDocument()
+})
+
+it('opens the first-in-series book card under Start with X with buttons and expandable details, and keeps plain label when no book card is present', async () => {
+  const posted = serve()
+  server.use(
+    http.get('/api/recommend/book', ({ request }) => {
+      const u = new URL(request.url)
+      return HttpResponse.json({
+        ...ownedDetail,
+        title: u.searchParams.get('title_key') === 'glass orchard' ? 'Glass Orchard' : 'Salt Roads',
+        synopsis: u.searchParams.get('title_key') === 'glass orchard' ? 'The first book in Tides.' : 'Book two synopsis.',
+        copies: [],
+      })
+    }),
+  )
+  const { user } = setup(<DiscoverPage />)
+  const startBtn = await screen.findByRole('button', { name: 'Start with Glass Orchard' })
+  await user.click(startBtn)
+  expect(startBtn).toHaveAttribute('aria-expanded', 'true')
+  const toGetFirst = await screen.findByRole('button', { name: 'To get: Glass Orchard' })
+  await waitFor(() => expect(toGetFirst).toBeEnabled())
+  await user.click(screen.getByRole('button', { name: 'Glass Orchard' }))
+  expect(await screen.findByText('The first book in Tides.')).toBeInTheDocument()
+  await user.click(toGetFirst)
+  await waitFor(() => expect(posted).toEqual([expect.objectContaining({ title_key: 'glass orchard', mark: 'want', on: true })]))
+  await user.click(startBtn)
+  expect(screen.queryByRole('button', { name: 'To get: Glass Orchard' })).not.toBeInTheDocument()
+
+  server.use(
+    http.get('/api/recommend/suggestions', () => HttpResponse.json({ books: [{ ...suggested, start_with_book: null }], seeds: 1 })),
+  )
+  setup(<DiscoverPage />)
+  expect(await screen.findByText('Start with Glass Orchard')).toBeInTheDocument()
 })
 
 it('adds a known author\'s book to the list to get, and takes it off again', async () => {
