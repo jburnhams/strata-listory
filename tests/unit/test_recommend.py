@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from sqlalchemy.orm import Session
 
-from app.recommend import api, audiblesims, build, catalogue, rank, reviews, sources
+from app.recommend import api, audiblesims, build, catalogue, marks, rank, reviews, sources
 
 # (asin, title, author, series, position)
 BOOKS = [
@@ -330,21 +330,240 @@ def test_the_list_to_get_drops_what_the_library_holds_and_the_authors_list_inclu
     def mark(title, author, name):
         return SimpleNamespace(subject="book", title_key=title, author_key=author, mark=name, author="")
 
+    def shelf_of(items):
+        return lambda s, *, kinds=("book",): [i for i in items if i.kind in kinds]
+
     rows = [mark("glass orchard", "ines varga", "want"), mark("iron lake", "tomas reed", "want")]
     monkeypatch.setattr(api, "index", lambda: rank.connect(recs.execute("pragma database_list").fetchone()[2]))
     monkeypatch.setattr(api.marks, "active", lambda s: rows)
-    monkeypatch.setattr(api.marks, "shelf", lambda s: [(("iron lake", "tomas reed"), "Iron Lake", "Tomas Reed")])
+    monkeypatch.setattr(
+        api.marks, "shelf", shelf_of([marks.ShelfItem(own_titles=("Iron Lake",), authors=("Tomas Reed",))])
+    )
     s = cast(Session, None)
     assert [b["title"] for b in api.to_get(s)] == ["Glass Orchard"]
     rows.append(mark("glass harvest", "ines varga", "dislike"))
     assert api.to_get_by_authors(s=s) == []  # Ines Varga is disliked and unstarred, Tomas Reed's one book is owned
-    monkeypatch.setattr(api.marks, "shelf", lambda s: [(("salt roads", "mara quill"), "Salt Roads", "Mara Quill")])
+    monkeypatch.setattr(
+        api.marks, "shelf", shelf_of([marks.ShelfItem(own_titles=("Salt Roads",), authors=("Mara Quill",))])
+    )
     rows[:] = [mark("iron lake", "tomas reed", "want")]
     assert api.to_get_by_authors(s=s) == []
     monkeypatch.setattr(
-        api.marks, "shelf", lambda s: [(("glass orchard", "ines varga"), "Glass Orchard", "Ines Varga")]
+        api.marks, "shelf", shelf_of([marks.ShelfItem(own_titles=("Glass Orchard",), authors=("Ines Varga",))])
     )
     assert [b["title"] for a in api.to_get_by_authors(s=s) for b in a["books"]] == ["Glass Harvest"]
+
+
+def _copy_recs_db(recs, tmp_path):
+    path = tmp_path / "recs.sqlite"
+    dst = sqlite3.connect(path)
+    recs.backup(dst)
+    dst.close()
+    return path
+
+
+def test_shelf_matching_handles_narrators_variants_asins_umbrella_works_and_non_books(recs, tmp_path, monkeypatch):
+    path = _copy_recs_db(recs, tmp_path)
+    db = sqlite3.connect(path)
+    next_id = db.execute("select max(id) from book").fetchone()[0] + 1
+    extra = [
+        # Two editions of one translated book (one indexed under translator)
+        (
+            next_id,
+            "A10",
+            "uk",
+            "Quiet Sea",
+            "quiet sea",
+            "adrian west translator",
+            json.dumps(["Adrian West - translator", "Nora Hale"]),
+            "",
+            "",
+            4.5,
+            500,
+            10,
+            1,
+        ),
+        (
+            next_id + 1,
+            "A11",
+            "us",
+            "Quiet Sea",
+            "quiet sea",
+            "nora hale",
+            json.dumps(["Nora Hale"]),
+            "",
+            "",
+            4.4,
+            100,
+            5,
+            1,
+        ),
+        (
+            next_id + 2,
+            "A12",
+            "uk",
+            "Harbour Dusk",
+            "harbour dusk",
+            "nora hale",
+            json.dumps(["Nora Hale"]),
+            "",
+            "",
+            4.3,
+            200,
+            8,
+            1,
+        ),
+        # Umbrella work books sharing the same title_main ("rumpole")
+        (
+            next_id + 3,
+            "R1",
+            "uk",
+            "Rumpole: One",
+            "rumpole one",
+            "john mortimer",
+            json.dumps(["John Mortimer"]),
+            "",
+            "",
+            4.2,
+            100,
+            1,
+            1,
+        ),
+        (
+            next_id + 4,
+            "R2",
+            "uk",
+            "Rumpole: Two",
+            "rumpole two",
+            "john mortimer",
+            json.dumps(["John Mortimer"]),
+            "",
+            "",
+            4.2,
+            90,
+            1,
+            1,
+        ),
+        (
+            next_id + 5,
+            "R3",
+            "uk",
+            "Rumpole: Three",
+            "rumpole three",
+            "john mortimer",
+            json.dumps(["John Mortimer"]),
+            "",
+            "",
+            4.2,
+            80,
+            1,
+            1,
+        ),
+    ]
+    db.executemany("insert into book values (?,?,?,?,?,?,?,?,?,?,?,?,?)", extra)
+    db.commit()
+    db.close()
+
+    def mark(title, author, name, subject="book"):
+        return SimpleNamespace(subject=subject, title_key=title, author_key=author, mark=name, author="")
+
+    def shelf_of(items):
+        return lambda s, *, kinds=("book",): [i for i in items if i.kind in kinds]
+
+    s = cast(Session, None)
+    monkeypatch.setattr(api, "index", lambda: rank.connect(str(path)))
+    items = [
+        # Narrator at index 0; co-author match must not leak narrator into to_get_by_authors
+        marks.ShelfItem(own_titles=("Glass Orchard",), authors=("Boyd Gaines", "Ines Varga")),
+        # English own_title + parenthetical tag + foreign work_title
+        marks.ShelfItem(
+            own_titles=("Iron Lake (Unabridged)",),
+            work_titles=("Lago di Ferro",),
+            authors=("Tomas Reed",),
+        ),
+        # Direct ASIN matches translator-keyed edition; work_asins unions US edition too
+        marks.ShelfItem(
+            own_titles=("Quiet Sea",),
+            authors=("Nora Hale",),
+            direct_asins=("A10",),
+            work_asins=("A10", "A11"),
+        ),
+        # Broad umbrella work: must only suppress exact own_title match (R1), leaving R2 & R3
+        marks.ShelfItem(
+            own_titles=("Rumpole: One (Unabridged)",),
+            work_titles=("Rumpole",),
+            authors=("John Mortimer",),
+            work_asins=("R1", "R2", "R3"),
+        ),
+        # Play suppresses ownership in to_get/by_authors/missed without entering shelf_to_rate or adding author
+        marks.ShelfItem(kind="play", own_titles=("Paper Moon Garden",), authors=("Lena Hart",)),
+        # Unmatched book falls back cleanly to primary title/author, ignoring non-author placeholders
+        marks.ShelfItem(own_titles=("Unindexed Book",), authors=("Album Artist",)),
+    ]
+    monkeypatch.setattr(api.marks, "shelf", shelf_of(items))
+    marks_rows = [
+        mark("glass orchard", "ines varga", "want"),
+        mark("iron lake", "tomas reed", "want"),
+        mark("quiet sea", "adrian west translator", "want"),
+        mark("quiet sea", "nora hale", "want"),
+        mark("paper moon garden", "lena hart", "want"),
+        mark("rumpole two", "john mortimer", "want"),
+    ]
+    monkeypatch.setattr(api.marks, "active", lambda s: marks_rows)
+
+    # All owned items (incl. both Quiet Sea editions and play Paper Moon Garden) dropped; Rumpole: Two kept
+    assert [b["title"] for b in api.to_get(s)] == ["Rumpole: Two"]
+
+    # Narrator/translator/placeholder keys never leak; canonical co-author Nora Hale included; play author Lena Hart omitted
+    by_author = {a["author_key"]: [b["title"] for b in a["books"]] for a in api.to_get_by_authors(s=s)}
+    assert "boyd gaines" not in by_author
+    assert "adrian west translator" not in by_author
+    assert "album artist" not in by_author
+    assert "lena hart" not in by_author
+    assert by_author["nora hale"] == ["Harbour Dusk"]
+    assert by_author["ines varga"] == ["Glass Harvest"]
+    assert by_author["john mortimer"] == ["Rumpole: Two", "Rumpole: Three"]
+
+    # shelf_to_rate only includes books (not play), skips Quiet Sea when either edition is marked, and deduplicates editions
+    marks_rows[:] = [mark("quiet sea", "nora hale", "read")]
+    shelf_cards = api.shelf_to_rate(limit=40, s=s)["books"]
+    assert {b["title"] for b in shelf_cards} == {"Glass Orchard", "Iron Lake", "Rumpole: One"}
+    marks_rows.clear()
+    shelf_cards_unmarked = api.shelf_to_rate(limit=40, s=s)["books"]
+    assert [b["title"] for b in shelf_cards_unmarked].count("Quiet Sea") == 1
+    assert "Paper Moon Garden" not in {b["title"] for b in shelf_cards_unmarked}
+
+    # Umbrella work with no exact own_title match suppresses none of the three Rumpole books
+    monkeypatch.setattr(
+        api.marks,
+        "shelf",
+        shelf_of(
+            [
+                marks.ShelfItem(
+                    own_titles=("Rumpole à la Carte",),
+                    work_titles=("Rumpole",),
+                    authors=("John Mortimer",),
+                    work_asins=("R1", "R2", "R3"),
+                )
+            ]
+        ),
+    )
+    marks_rows[:] = [mark("", "john mortimer", "favourite", subject="author")]
+    assert [b["title"] for a in api.missed(s=s) for b in a["books"]] == [
+        "Rumpole: One",
+        "Rumpole: Two",
+        "Rumpole: Three",
+    ]
+
+    # Pure helper edge cases
+    assert marks.author_keys("") == []
+    assert marks.author_keys("Adrian West - translator") == ["adrian west"]
+    assert marks.author_keys("Salt, read by Ada Penn") == ["salt"]
+    assert marks.title_variants("") == []
+    assert marks.title_variants("The Black Echo (Harry Bosch)") == ["The Black Echo (Harry Bosch)", "The Black Echo"]
+    assert marks.is_author_name("Mara Quill") is True
+    assert marks.is_author_name("Adrian West - translator") is False
+    assert marks.is_author_name("A Full Cast") is False
 
 
 def test_potential_mark_has_zero_weight_and_hides_the_book_from_suggestions(recs):

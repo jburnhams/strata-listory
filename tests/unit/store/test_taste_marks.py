@@ -12,8 +12,12 @@ from app.store.models import (
     PartFilegroup,
     PartFilegroupMember,
     PartFileLocation,
+    Person,
     Run,
     TasteMark,
+    Work,
+    WorkCredit,
+    WorkIdentifier,
 )
 
 
@@ -139,3 +143,51 @@ def test_book_copies_returns_cover_files_and_does_not_double_count_duplicate_cop
 
     # Non-matching book returns empty copies
     assert marks.book_copies(s, "no such book", "nobody")["copies"] == []
+
+
+def test_shelf_collects_all_titles_authors_asins_and_filters_kinds(s):
+    book = Listen(kind="book", label="Salt Roads (Unabridged)", status="identified")
+    play = Listen(kind="play", label="Night Train", status="identified")
+    work = Work(kind="written", title="Via del Sale")
+    p1 = Person(name="Mara Quill", key="mara quill")
+    p2 = Person(name="Ada Penn", key="ada penn")
+    s.add_all([book, play, work, p1, p2])
+    s.flush()
+    s.add_all(
+        [
+            ListenChoice(listen_id=book.id, field="title", value="Salt Roads"),
+            ListenChoice(listen_id=book.id, field="author", value="Ada Penn, Mara Quill"),
+            ListenChoice(listen_id=book.id, field="asin", value="B0CHOICE1"),
+            ListenPart(
+                listen_id=book.id,
+                role="match",
+                state="accepted",
+                work_id=work.id,
+                detail={
+                    "title": "Via del Sale",
+                    "authors": ["Ada Penn", "Mara Quill"],
+                    "recording": "B0RECORD1",
+                },
+            ),
+            WorkCredit(work_id=work.id, person_id=p1.id, role="author", position=0),
+            WorkCredit(work_id=work.id, person_id=p2.id, role="author", position=1),
+            WorkIdentifier(work_id=work.id, scheme="asin", value="B0WORK1"),
+            WorkIdentifier(work_id=work.id, scheme="asin", value="B0WORK2"),
+            ListenChoice(listen_id=play.id, field="title", value="Night Train"),
+            ListenChoice(listen_id=play.id, field="author", value="Tomas Reed"),
+        ]
+    )
+    s.commit()
+
+    books_only = marks.shelf(s)
+    assert len(books_only) == 1
+    item = books_only[0]
+    assert item.kind == "book"
+    assert item.own_titles == ("Salt Roads", "Salt Roads (Unabridged)")
+    assert item.work_titles == ("Via del Sale",)
+    assert item.authors == ("Mara Quill", "Ada Penn", "Ada Penn, Mara Quill")
+    assert item.direct_asins == ("B0CHOICE1", "B0RECORD1")
+    assert item.work_asins == ("B0WORK1", "B0WORK2")
+
+    all_kinds = marks.shelf(s, kinds=marks.SHELF_OWNED_KINDS)
+    assert {i.kind for i in all_kinds} == {"book", "play"}

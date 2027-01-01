@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import re
 from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,7 +14,6 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.identify.textkeys import people, person_key, title_key, title_main
-from app.recommend.rank import Key
 from app.store.models import (
     Listen,
     ListenChoice,
@@ -28,6 +29,71 @@ from app.store.models import (
 
 _READ_BY = re.compile(r"[,\-\s]+read by.*$", re.I)
 _MAX_DETAIL_FILES = 200
+SHELF_OWNED_KINDS: tuple[str, ...] = ("book", "play", "radio_series", "radio_show")
+_ROLE_SUFFIX = re.compile(
+    r"\s*[-–—]\s*(?:translator|narrator|introduction|foreword|afterword|editor|illustrator|adapter|adaptation|abridger|contributor|bbc radio)\b.*$",
+    re.I,
+)
+_PARENS_TAIL = re.compile(r"\s*\([^)]*\)\s*$")
+_NON_AUTHOR = re.compile(
+    r"\b(?:translator|narrator|editor|introduction|foreword|afterword|illustrator|adapter|adaptation|abridger|full cast|various|unknown|anonymous|uncredited|album artist|bbc radio|the great courses)\b",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class ShelfItem:
+    kind: str = "book"
+    own_titles: tuple[str, ...] = ()
+    work_titles: tuple[str, ...] = ()
+    authors: tuple[str, ...] = ()
+    direct_asins: tuple[str, ...] = ()
+    work_asins: tuple[str, ...] = ()
+
+
+def _unique(items: Iterable[str]) -> tuple[str, ...]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in items:
+        text = raw.strip()
+        if text and text not in seen:
+            seen.add(text)
+            out.append(text)
+    return tuple(out)
+
+
+def author_keys(raw: str) -> list[str]:
+    """All normalised author keys from a credit string, stripping trailing role suffixes."""
+    cleaned = _ROLE_SUFFIX.sub("", _READ_BY.sub("", raw or "")).strip()
+    if not cleaned:
+        return []
+    out: list[str] = []
+    for p in people(cleaned):
+        key = person_key(p)
+        if key and key not in out:
+            out.append(key)
+    if not out:
+        fallback = person_key(cleaned)
+        if fallback:
+            out.append(fallback)
+    return out
+
+
+def title_variants(raw: str) -> list[str]:
+    """A title as stored, plus with a trailing parenthetical tag stripped when distinct."""
+    text = (raw or "").strip()
+    if not text:
+        return []
+    out = [text]
+    stripped = _PARENS_TAIL.sub("", text).strip()
+    if stripped and stripped not in out:
+        out.append(stripped)
+    return out
+
+
+def is_author_name(name: str) -> bool:
+    """False for role-tagged credits (translators, editors, narrators) and placeholder/group labels."""
+    return bool(name and not _NON_AUTHOR.search(name))
 
 
 def active(s: Session) -> list[TasteMark]:
@@ -84,41 +150,106 @@ def set_mark(
     s.commit()
 
 
-def shelf(s: Session) -> list[tuple[Key, str, str]]:
-    """Each book on the shelf as (keys, title, author): the accepted work's where identification has one, else the chosen fields."""
-    live = select(Listen.id).where(Listen.kind == "book", Listen.retired_at.is_(None), Listen.merged_into_id.is_(None))
-    found: dict[int, tuple[str, str]] = {}
+def shelf(s: Session, *, kinds: tuple[str, ...] = ("book",)) -> list[ShelfItem]:
+    """Active listens with every title, author credit, direct ASIN, and accepted work ASIN kept for matching."""
+    listens = list(
+        s.scalars(
+            select(Listen).where(
+                Listen.kind.in_(kinds),
+                Listen.retired_at.is_(None),
+                Listen.merged_into_id.is_(None),
+            )
+        )
+    )
+    if not listens:
+        return []
+    lids = [l.id for l in listens]
+
+    choices: dict[int, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
     for lid, field, value in s.execute(
         select(ListenChoice.listen_id, ListenChoice.field, ListenChoice.value).where(
-            ListenChoice.listen_id.in_(live),
+            ListenChoice.listen_id.in_(lids),
             ListenChoice.unchosen_at.is_(None),
-            ListenChoice.field.in_(("title", "author")),
+            ListenChoice.field.in_(("title", "author", "asin")),
         )
     ):
-        title, author = found.get(lid, ("", ""))
-        found[lid] = (str(value), author) if field == "title" else (title, str(value))
-    for lid, detail in s.execute(
-        select(ListenPart.listen_id, ListenPart.detail).where(
-            ListenPart.listen_id.in_(live),
+        if value not in (None, ""):
+            choices[lid][field].append(str(value))
+
+    parts: dict[int, list[tuple[int | None, dict[str, Any]]]] = defaultdict(list)
+    for lid, work_id, detail in s.execute(
+        select(ListenPart.listen_id, ListenPart.work_id, ListenPart.detail).where(
+            ListenPart.listen_id.in_(lids),
             ListenPart.role.in_(("candidate", "match")),
             ListenPart.state == "accepted",
             ListenPart.unlinked_at.is_(None),
         )
     ):
-        if detail and detail.get("title") and detail.get("authors"):
-            found[lid] = (detail["title"], detail["authors"][0])
-    out: dict[Key, tuple[str, str]] = {}
-    for title, author in found.values():
-        name = person_key(next(iter(people(author)), author))  # a chosen field may join several names
-        for key in (title_key(title), title_main(title)):
-            if key and name:
-                out[(key, name)] = (title, author)
-    return [(k, t, a) for k, (t, a) in out.items()]
+        parts[lid].append((work_id, detail or {}))
 
+    work_ids = {wid for plist in parts.values() for wid, _ in plist if wid is not None}
+    work_titles_by_id: dict[int, str] = {}
+    work_authors_by_id: dict[int, list[str]] = defaultdict(list)
+    work_asins_by_id: dict[int, list[str]] = defaultdict(list)
+    if work_ids:
+        for wid, wtitle in s.execute(select(Work.id, Work.title).where(Work.id.in_(work_ids))):
+            if wtitle:
+                work_titles_by_id[wid] = wtitle
+        for wid, pname in s.execute(
+            select(WorkCredit.work_id, Person.name)
+            .join(Person, Person.id == WorkCredit.person_id)
+            .where(WorkCredit.work_id.in_(work_ids), WorkCredit.role == "author")
+            .order_by(WorkCredit.position)
+        ):
+            if pname:
+                work_authors_by_id[wid].append(pname)
+        for wid, val in s.execute(
+            select(WorkIdentifier.work_id, WorkIdentifier.value).where(
+                WorkIdentifier.work_id.in_(work_ids),
+                WorkIdentifier.scheme == "asin",
+            )
+        ):
+            if val:
+                work_asins_by_id[wid].append(val)
 
-def _clean_author_key(raw: str) -> str:
-    cleaned = _READ_BY.sub("", raw or "").strip()
-    return person_key(next(iter(people(cleaned)), cleaned)) if cleaned else ""
+    items: list[ShelfItem] = []
+    for l in listens:
+        ch = choices[l.id]
+        own_titles = list(ch.get("title", ()))
+        if l.label:
+            own_titles.append(l.label)
+        work_titles: list[str] = []
+        # WorkCredit leads so canonical author ordering precedes raw ID3 tags like "Audio5" / "Album Artist".
+        authors: list[str] = []
+        direct_asins = list(ch.get("asin", ()))
+        work_asins: list[str] = []
+        for wid, detail in parts.get(l.id, ()):
+            if wid is not None:
+                if wtitle := work_titles_by_id.get(wid):
+                    work_titles.append(wtitle)
+                authors.extend(work_authors_by_id.get(wid, ()))
+                work_asins.extend(work_asins_by_id.get(wid, ()))
+            if dtitle := detail.get("title"):
+                work_titles.append(str(dtitle))
+            for a in detail.get("authors") or ():
+                if a:
+                    authors.append(str(a))
+            for key in ("recording", "asin"):
+                val = detail.get(key)
+                if isinstance(val, str) and val:
+                    direct_asins.append(val)
+        authors.extend(ch.get("author", ()))
+        item = ShelfItem(
+            kind=l.kind,
+            own_titles=_unique(own_titles),
+            work_titles=_unique(work_titles),
+            authors=_unique(authors),
+            direct_asins=_unique(direct_asins),
+            work_asins=_unique(work_asins),
+        )
+        if item.own_titles or item.work_titles or item.direct_asins or item.work_asins:
+            items.append(item)
+    return items
 
 
 def _pick_location(paths: list[str]) -> str:
@@ -227,9 +358,15 @@ def book_copies(
         asin_match = bool(asin and asin in asins_by_lid.get(lid, ()))
         key_match = False
         if not asin_match and want_titles and author_key_val:
-            ak_set = {k for k in (_clean_author_key(a) for a in authors.get(lid, ())) if k}
+            ak_set = {k for a in authors.get(lid, ()) for k in author_keys(a)}
             if author_key_val in ak_set:
-                tk_set = {k for t in titles.get(lid, ()) for k in (title_key(t), title_main(t)) if k}
+                tk_set = {
+                    k
+                    for t in titles.get(lid, ())
+                    for tv in title_variants(t)
+                    for k in (title_key(tv), title_main(tv))
+                    if k
+                }
                 key_match = bool(want_titles & tk_set)
         if asin_match or key_match:
             matched_ids.append(lid)
