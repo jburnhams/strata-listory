@@ -172,6 +172,7 @@ export interface EnrichmentSummary {
   tags: { genres: string[]; moods: string[]; content_warnings: string[] }
   sources: { source: string; status: string; detail: string; count: number }[]
 }
+export interface ListenTaste { marks: TasteMarkName[]; author_favourite: boolean; rec_score: number | null; popularity: number }
 export interface ListenConfig {
   listen_id: number; label: string; kind: string; status: string; fields: ConfigField[]; sources?: ConfigColumn[]
   cover: { image_id: number; width: number; height: number; thumb?: string } | null  // thumb: a signed link (no database), absent on a choice stored without its picture's hash
@@ -182,21 +183,22 @@ export interface ListenConfig {
   output?: ListenOutput | null
   source_warnings?: string[]
   enrichment?: EnrichmentSummary
+  taste?: ListenTaste
 }
 export const enrichmentApi = {
   get: (listenId: number) => req<EnrichmentSummary>(`/api/enrichment/${listenId}`),
   fetch: (listenId: number) => req<{ ok: boolean; listen_id: number; queued: boolean }>(`/api/enrichment/${listenId}/fetch`, send('POST', {})),
   fetchAll: (force = false) => req<{ queued: number; listen_ids: number[] }>(`/api/enrichment/fetch?force=${force}`, send('POST', {})),
 }
-export type LibrarySort = 'title' | 'title-desc' | 'author' | 'year-desc' | 'year-asc' | 'length-desc' | 'length-asc' | 'recent' | 'oldest' | 'file-recent' | 'file-oldest'
-export interface LibraryList { total: number; all_total: number; without_cover: number; kinds: Record<string, number>; offset: number; limit: number; rows: ListenConfig[] }
+export type LibrarySort = 'title' | 'title-desc' | 'author' | 'year-desc' | 'year-asc' | 'length-desc' | 'length-asc' | 'recent' | 'oldest' | 'file-recent' | 'file-oldest' | 'recommended' | 'popular'
+export interface LibraryList { total: number; all_total: number; without_cover: number; kinds: Record<string, number>; marks?: Record<string, number>; offset: number; limit: number; rows: ListenConfig[] }
 export const listenApi = {
   config: (id: number) => req<ListenConfig>(`/api/listens/${id}/config`),
   chooseField: (id: number, field: string, value: string | number | null, source = '') => req<ListenConfig>(`/api/listens/${id}/config/${field}`, send('POST', { value, source })),
   chooseFields: (id: number, values: Record<string, string | number | null>, source = '') => req<ListenConfig>(`/api/listens/${id}/config`, send('POST', { values, source })),
   export: (id: number, noiseReduction = false) => req<ListenConfig>(`/api/listens/${id}/export`, send('POST', { noise_reduction: noiseReduction })),
   audioUrl: (id: number, chapter: number) => withBase(`/api/listens/${id}/audio/${chapter}`),
-  library: (q = '', kind = '', missing = '', sort: LibrarySort = 'title', limit = 10, offset = 0) => req<LibraryList>(`/api/listens/library?${new URLSearchParams({ q, kind, missing, sort, limit: String(limit), offset: String(offset) })}`),
+  library: (q = '', kind = '', missing = '', sort: LibrarySort = 'title', limit = 10, offset = 0, mark = '') => req<LibraryList>(`/api/listens/library?${new URLSearchParams({ q, kind, missing, sort, limit: String(limit), offset: String(offset), ...(mark ? { mark } : {}) })}`),
   list: (q = '', kind = '', status = '', match = '', limit = 500) => req<ListenList>(`/api/listens?${new URLSearchParams({ q, kind, status, match, limit: String(limit) })}`),
   setKind: (id: number, kind: string) => req<{ ok: boolean; retraining: boolean; reidentified?: boolean; kind_info: KindInfoData | null }>(`/api/listens/${id}/kind`, send('POST', { kind })),
 }

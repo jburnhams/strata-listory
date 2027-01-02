@@ -306,6 +306,42 @@ def test_sources_columns_and_library_endpoint(s, listen, monkeypatch):
     ]
     assert len(client.get("/api/listens/library?limit=1&offset=1").json()["rows"]) == 1
 
+    # Taste mark filtering, counts, recommendation sort, and popularity sort (with enrichment fallback)
+    from datetime import UTC, datetime
+
+    from app.recommend import api as rec_api
+    from app.store.models import EnrichmentResult, EnrichmentRun
+
+    taste_map = {
+        listen.id: rec_api.ListenTaste(marks=("want",), author_favourite=False, rec_score=3.5, popularity=120),
+        l2.id: rec_api.ListenTaste(marks=(), author_favourite=True, rec_score=None, popularity=0),
+    }
+    monkeypatch.setattr(rec_api, "library_taste", lambda sess, lids, **kw: {i: taste_map[i] for i in lids})
+    lib_taste = client.get("/api/listens/library").json()
+    assert lib_taste["marks"] == dict(want=1, favourite=1, unmarked=1)
+    assert [r["listen_id"] for r in client.get("/api/listens/library?mark=want").json()["rows"]] == [listen.id]
+    assert [r["listen_id"] for r in client.get("/api/listens/library?mark=favourite").json()["rows"]] == [l2.id]
+    assert [r["listen_id"] for r in client.get("/api/listens/library?mark=unmarked").json()["rows"]] == [l2.id]
+    assert [r["listen_id"] for r in client.get("/api/listens/library?sort=recommended").json()["rows"]] == [
+        listen.id,
+        l2.id,
+    ]
+    assert [r["listen_id"] for r in client.get("/api/listens/library?sort=popular").json()["rows"]] == [
+        listen.id,
+        l2.id,
+    ]
+    row_by_id = {r["listen_id"]: r for r in lib_taste["rows"]}
+    assert row_by_id[listen.id]["taste"] == dict(marks=["want"], author_favourite=False, rec_score=3.5, popularity=120)
+    assert row_by_id[l2.id]["taste"] == dict(marks=[], author_favourite=True, rec_score=None, popularity=0)
+
+    # Real enrichment fallback popularity query (no monkeypatch on _enrichment_popularity)
+    enr_run = EnrichmentRun(listen_id=l2.id, finished_at=datetime.now(UTC).replace(tzinfo=None))
+    s.add(enr_run)
+    s.flush()
+    s.add(EnrichmentResult(run_id=enr_run.id, source="hardcover", ratings_count=555))
+    s.commit()
+    assert rec_api._enrichment_popularity(s, [listen.id, l2.id]) == {l2.id: 555}
+
 
 def test_export_listen_and_audio_streaming(s, listen, tmp_path, monkeypatch):
     import json

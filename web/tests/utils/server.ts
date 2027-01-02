@@ -172,8 +172,8 @@ export function resetConfig() {
     ],
   }, {})
   configState.library = [
-    { ...configState.config, cover: { image_id: 11, width: 2400, height: 2400, thumb: '/api/files/sig11/covers/thumbs/11-480.jpg' }, minutes: 725, files: 24, path: '/audio/Red Dragon', group_id: 2, mtime: 1600000000 },
-    { ...second, mtime: 1700000000 },
+    { ...configState.config, cover: { image_id: 11, width: 2400, height: 2400, thumb: '/api/files/sig11/covers/thumbs/11-480.jpg' }, minutes: 725, files: 24, path: '/audio/Red Dragon', group_id: 2, mtime: 1600000000, taste: { marks: ['want'], author_favourite: false, rec_score: 4.8, popularity: 3200 } },
+    { ...second, mtime: 1700000000, taste: { marks: [], author_favourite: true, rec_score: null, popularity: 5000 } },
   ]
 }
 resetConfig()
@@ -183,14 +183,26 @@ export const handlers = [
     const u = new URL(request.url)
     const q = (u.searchParams.get('q') ?? '').toLowerCase()
     const kind = u.searchParams.get('kind') ?? ''
+    const mark = u.searchParams.get('mark') ?? ''
     const missing = u.searchParams.get('missing') ?? ''
     const sort = u.searchParams.get('sort') ?? 'title'
     const limit = Number(u.searchParams.get('limit') ?? 10)
     const offset = Number(u.searchParams.get('offset') ?? 0)
     const kinds = configState.library.reduce<Record<string, number>>((m, r) => { m[r.kind] = (m[r.kind] ?? 0) + 1; return m }, {})
+    const marks = configState.library.reduce<Record<string, number>>((m, r) => {
+      const ms = r.taste?.marks ?? []
+      for (const name of ms) m[name] = (m[name] ?? 0) + 1
+      if (r.taste?.author_favourite && !ms.includes('favourite')) m.favourite = (m.favourite ?? 0) + 1
+      if (!ms.length) m.unmarked = (m.unmarked ?? 0) + 1
+      return m
+    }, {})
     const fval = (r: import('../../src/api').ListenConfig, k: string) => r.fields.find(f => f.field === k)?.value
     const filtered = configState.library.filter(r => {
       if (kind && r.kind !== kind) return false
+      const ms = r.taste?.marks ?? []
+      if (mark === 'favourite' && !ms.includes('favourite') && !r.taste?.author_favourite) return false
+      if (mark === 'unmarked' && ms.length) return false
+      if (mark && mark !== 'favourite' && mark !== 'unmarked' && !ms.includes(mark as import('../../src/api').TasteMarkName)) return false
       if (missing === 'missing' && fval(r, 'title') && fval(r, 'author') && fval(r, 'narrator') && fval(r, 'year')) return false
       if (missing === 'narrator' && fval(r, 'narrator')) return false
       if (missing === 'year' && fval(r, 'year')) return false
@@ -203,6 +215,8 @@ export const handlers = [
     const sorted = [...filtered].sort((a, b) => {
       if (sort === 'title-desc') return b.label.localeCompare(a.label)
       if (sort === 'author') return String(fval(a, 'author') ?? '').localeCompare(String(fval(b, 'author') ?? ''))
+      if (sort === 'recommended') return (a.taste?.rec_score == null ? 1 : 0) - (b.taste?.rec_score == null ? 1 : 0) || (b.taste?.rec_score ?? 0) - (a.taste?.rec_score ?? 0) || a.label.localeCompare(b.label)
+      if (sort === 'popular') return (b.taste?.popularity ?? 0) - (a.taste?.popularity ?? 0) || a.label.localeCompare(b.label)
       if (sort === 'year-desc') return Number(fval(b, 'year') ?? 0) - Number(fval(a, 'year') ?? 0)
       if (sort === 'year-asc') return Number(fval(a, 'year') ?? 0) - Number(fval(b, 'year') ?? 0)
       if (sort === 'length-desc') return (b.minutes ?? 0) - (a.minutes ?? 0)
@@ -218,6 +232,7 @@ export const handlers = [
       all_total: configState.library.length,
       without_cover: configState.withoutCover,
       kinds,
+      marks,
       offset,
       limit,
       rows: sorted.slice(offset, offset + limit),

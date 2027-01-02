@@ -325,4 +325,41 @@ describe('LibraryPage', () => {
     await user.click(toggle)
     expect(within(dragon).getAllByText('A tense thriller praised for its pacing and narration.')).toHaveLength(2)
   })
+
+  it('filters by taste mark (including want, favourite, and unmarked), shows badges and scores, and sorts by recommended and popular', async () => {
+    const { user } = setup(<LibraryPage />, { route: '/library' })
+    const dragon = await screen.findByRole('article', { name: 'Red Dragon' })
+    const ringers = screen.getByRole('article', { name: 'Dead Ringers' })
+    expect(within(dragon).getByText('Want')).toBeInTheDocument()
+    expect(within(dragon).getByText('Rec 4.8 · 3,200 readers')).toBeInTheDocument()
+    expect(within(ringers).getByText('Favourite author')).toBeInTheDocument()
+    expect(within(ringers).getByText('5,000 readers')).toBeInTheDocument()
+
+    const markSelect = screen.getByLabelText('Mark')
+    await user.selectOptions(markSelect, 'want')
+    await waitFor(() => expect(screen.queryByRole('article', { name: 'Dead Ringers' })).toBeNull())
+    expect(screen.getByRole('article', { name: 'Red Dragon' })).toBeInTheDocument()
+
+    await user.selectOptions(markSelect, 'favourite')
+    await waitFor(() => expect(screen.queryByRole('article', { name: 'Red Dragon' })).toBeNull())
+    expect(screen.getByRole('article', { name: 'Dead Ringers' })).toBeInTheDocument()
+
+    await user.selectOptions(markSelect, 'unmarked')
+    await waitFor(() => expect(screen.getByRole('article', { name: 'Dead Ringers' })).toBeInTheDocument())
+    expect(screen.queryByRole('article', { name: 'Red Dragon' })).toBeNull()
+
+    await user.selectOptions(markSelect, '')
+    await screen.findByRole('article', { name: 'Red Dragon' })
+
+    await user.selectOptions(screen.getByLabelText('Sort by'), 'recommended')
+    await waitFor(() => {
+      const names = screen.getAllByRole('article').map(a => a.getAttribute('aria-label'))
+      expect(names).toEqual(['Red Dragon', 'Dead Ringers'])
+    })
+    await user.selectOptions(screen.getByLabelText('Sort by'), 'popular')
+    await waitFor(() => {
+      const names = screen.getAllByRole('article').map(a => a.getAttribute('aria-label'))
+      expect(names).toEqual(['Dead Ringers', 'Red Dragon'])
+    })
+  })
 })
