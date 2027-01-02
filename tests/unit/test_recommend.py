@@ -854,17 +854,24 @@ def test_library_taste_matches_marks_asins_umbrella_works_scores_and_missing_ind
     def mk(subject, tk, ak, mark_name, asin=""):
         return SimpleNamespace(subject=subject, title_key=tk, author_key=ak, mark=mark_name, asin=asin)
 
-    monkeypatch.setattr(
-        api.marks,
-        "active",
-        lambda s: [
-            mk("book", "salt roads", "mara quill", "like", asin="A1"),
-            mk("book", "glass orchard", "ines varga", "want", asin="A2"),
-            mk("author", "", "ines varga", "favourite"),
-            mk("book", "rumpole two", "john mortimer", "want", asin="R2"),
-            mk("book", "rumpole", "john mortimer", "like"),
-        ],
-    )
+    marks_list = [
+        mk("book", "salt roads", "mara quill", "like", asin="A1"),
+        mk("book", "glass orchard", "ines varga", "want", asin="A2"),
+        mk("author", "", "ines varga", "favourite"),
+        mk("book", "rumpole two", "john mortimer", "want", asin="R2"),
+        mk("book", "rumpole", "john mortimer", "like"),
+    ]
+    monkeypatch.setattr(api.marks, "active", lambda s: marks_list)
+    monkeypatch.setattr(api, "_score_cache", None)
+    score_calls = 0
+    real_score_for_books = rank.score_for_books
+
+    def counting_score_for_books(*args, **kwargs):
+        nonlocal score_calls
+        score_calls += 1
+        return real_score_for_books(*args, **kwargs)
+
+    monkeypatch.setattr(api.rank, "score_for_books", counting_score_for_books)
     items = [
         marks.ShelfItem(listen_id=1, own_titles=("Glass Orchard",), authors=("Ines Varga",), direct_asins=("A2",)),
         marks.ShelfItem(
@@ -882,6 +889,7 @@ def test_library_taste_matches_marks_asins_umbrella_works_scores_and_missing_ind
     assert api.library_taste(s, []) == {}
     got = api.library_taste(s, [1, 2, 3, 99])
     assert not sims_path.exists()
+    assert score_calls == 1
     assert got[1].marks == ("want",)
     assert got[1].author_favourite is True
     assert got[1].popularity > 0
@@ -891,8 +899,17 @@ def test_library_taste_matches_marks_asins_umbrella_works_scores_and_missing_ind
     assert got[3].marks == ()
     assert got[3].popularity > 0
     assert got[99] == api.ListenTaste(marks=(), author_favourite=False, rec_score=None, popularity=42)
-    # Second call with identical inputs hits _score_cache cleanly
+    # Second call with identical inputs hits _score_cache without rescoring
     assert api.library_taste(s, [1, 2, 3, 99]) == got
+    assert score_calls == 1
+    # Changing marks invalidates _score_cache
+    marks_list.append(mk("book", "iron lake", "tomas reed", "like"))
+    api.library_taste(s, [1, 2, 3, 99])
+    assert score_calls == 2
+    # Creating/touching sims.sqlite invalidates _score_cache
+    audiblesims.Sims(sims_path)._db().close()
+    api.library_taste(s, [1, 2, 3, 99])
+    assert score_calls == 3
 
     # Without recs.sqlite, marks and enrichment popularity still work
     empty_dir = tmp_path / "empty"

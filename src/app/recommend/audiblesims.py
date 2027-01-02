@@ -51,17 +51,26 @@ class Sims:
         want = set(pairs)
         if not want or not self.path.exists():
             return {}
+        asins = list({asin for asin, _ in want})
+        cutoff = time.time() - KEEP_DAYS * 86400
+        out: dict[tuple[str, str], list[dict[str, str]]] = {}
         db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=30)
         try:
-            rows = db.execute(
-                "select asin, region, items from sims where fetched > ?",
-                (time.time() - KEEP_DAYS * 86400,),
-            ).fetchall()
+            for start in range(0, len(asins), 500):
+                chunk = asins[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = db.execute(
+                    f"select asin, region, items from sims where asin in ({placeholders}) and fetched > ?",
+                    (*chunk, cutoff),
+                ).fetchall()
+                for asin, region, items in rows:
+                    if (asin, region) in want:
+                        out[(asin, region)] = json.loads(items)
         except sqlite3.OperationalError:
             return {}
         finally:
             db.close()
-        return {(asin, region): json.loads(items) for asin, region, items in rows if (asin, region) in want}
+        return out
 
     def fetch(self, asin: str, region: str) -> list[dict[str, str]]:
         kept = self.stored(asin, region)
