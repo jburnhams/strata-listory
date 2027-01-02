@@ -170,7 +170,13 @@ def score_for_books(
     # Author affinity boosts other books by the same author without letting a book self-boost via its own mark.
     own_author: dict[str, float] = defaultdict(float)
     seed_author_contrib: dict[int, float] = defaultdict(float)
+    rejected_ids: set[int] = set()
     for m in marks:
+        if m.subject == "book" and m.mark in ("dislike", "not_interested"):
+            seed = book_id(db, (m.title_key, m.author_key))
+            if seed is not None:
+                rejected_ids.add(seed)
+            continue
         weight = MARK_WEIGHT.get(m.mark, 0.0)
         if weight <= 0:
             continue
@@ -191,6 +197,8 @@ def score_for_books(
             chunk,
         ):
             bid = int(r["id"])
+            if bid in rejected_ids:
+                continue
             author_bonus = max(own_author.get(r["author_key"], 0.0) - seed_author_contrib.get(bid, 0.0), 0.0) * 0.3
             combined = score.get(bid, 0.0) + author_bonus
             if combined > 0:

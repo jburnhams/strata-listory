@@ -7,7 +7,7 @@ import json
 import sqlite3
 import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -37,10 +37,31 @@ class Sims:
         return db
 
     def stored(self, asin: str, region: str) -> list[dict[str, str]] | None:
+        if not self.path.exists():
+            return None
         db = self._db()
-        row = db.execute("select items, fetched from sims where asin = ? and region = ?", (asin, region)).fetchone()
-        db.close()
+        try:
+            row = db.execute("select items, fetched from sims where asin = ? and region = ?", (asin, region)).fetchone()
+        finally:
+            db.close()
         return json.loads(row[0]) if row and time.time() - row[1] < KEEP_DAYS * 86400 else None
+
+    def stored_many(self, pairs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], list[dict[str, str]]]:
+        """Read-only batch lookup across `(asin, region)` pairs without creating `sims.sqlite`."""
+        want = set(pairs)
+        if not want or not self.path.exists():
+            return {}
+        db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=30)
+        try:
+            rows = db.execute(
+                "select asin, region, items from sims where fetched > ?",
+                (time.time() - KEEP_DAYS * 86400,),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return {}
+        finally:
+            db.close()
+        return {(asin, region): json.loads(items) for asin, region, items in rows if (asin, region) in want}
 
     def fetch(self, asin: str, region: str) -> list[dict[str, str]]:
         kept = self.stored(asin, region)

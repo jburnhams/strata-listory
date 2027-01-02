@@ -243,9 +243,20 @@ def test_audibles_list_is_asked_once_then_read_from_disk_and_matched(recs, tmp_p
             ]
         )
 
+    missing = audiblesims.Sims(tmp_path / "missing.sqlite", request)
+    assert missing.stored("A1", "uk") is None
+    assert missing.stored_many([("A1", "uk")]) == {}
+    assert not missing.path.exists()
+
+    empty = tmp_path / "empty.sqlite"
+    sqlite3.connect(empty).close()
+    assert audiblesims.Sims(empty, request).stored_many([("A1", "uk")]) == {}
+
     store = audiblesims.Sims(tmp_path / "sims.sqlite", request)
     items = store.fetch("A1", "uk")
     assert store.fetch("A1", "uk") == items and len(asked) == 1 and store.stored("A2", "uk") is None
+    assert store.stored_many([("A1", "uk"), ("A2", "uk")]) == {("A1", "uk"): items}
+    assert store.stored_many([]) == {}
     assert audiblesims.resolve(recs, items, "mara quill") == [rank.book_id(recs, ("iron lake", "tomas reed"))]
 
 
@@ -729,8 +740,30 @@ def test_score_for_books_ranks_neighbors_and_avoids_self_boosting(recs):
     assert rank.score_for_books(recs, [], {}, [salt_id]) == {}
     assert rank.score_for_books(recs, [SALT], {}, []) == {}
 
-    # A liked book boosts its author's OTHER book (Glass Harvest) and its neighbor (Glass Orchard),
-    # without self-boosting a book whose only mark is `want`.
+    # A liked book boosts its author's OTHER book (Glass Harvest) via own_author affinity
+    # while seed_author_contrib suppresses self-boosting on Glass Orchard itself.
+    same_author = rank.score_for_books(
+        recs,
+        [rank.Mark("book", "glass orchard", "ines varga", "like")],
+        {},
+        [orchard_id, harvest_id],
+    )
+    assert harvest_id in same_author and same_author[harvest_id] > 0
+    assert orchard_id not in same_author
+
+    # Explicitly disliked books never receive positive author_bonus from a liked sibling book.
+    with_dislike = rank.score_for_books(
+        recs,
+        [
+            rank.Mark("book", "glass orchard", "ines varga", "like"),
+            rank.Mark("book", "glass harvest", "ines varga", "dislike"),
+        ],
+        {},
+        [orchard_id, harvest_id],
+    )
+    assert harvest_id not in with_dislike
+
+    # A favourite author + neighbor mark (SALT) boost both books by Ines Varga.
     scores = rank.score_for_books(
         recs,
         [
@@ -812,9 +845,10 @@ def test_library_taste_matches_marks_asins_umbrella_works_scores_and_missing_ind
     db.commit()
     db.close()
 
+    sims_path = tmp_path / "sims.sqlite"
     monkeypatch.setattr(api, "folder", lambda: recs_dir)
     monkeypatch.setattr(api, "index", lambda: rank.connect(str(recs_path)))
-    monkeypatch.setattr(api, "sims_store", lambda: audiblesims.Sims(tmp_path / "sims.sqlite"))
+    monkeypatch.setattr(api, "sims_store", lambda: audiblesims.Sims(sims_path))
     monkeypatch.setattr(api, "_enrichment_popularity", lambda s, lids: {99: 42} if 99 in lids else {})
 
     def mk(subject, tk, ak, mark_name, asin=""):
@@ -828,6 +862,7 @@ def test_library_taste_matches_marks_asins_umbrella_works_scores_and_missing_ind
             mk("book", "glass orchard", "ines varga", "want", asin="A2"),
             mk("author", "", "ines varga", "favourite"),
             mk("book", "rumpole two", "john mortimer", "want", asin="R2"),
+            mk("book", "rumpole", "john mortimer", "like"),
         ],
     )
     items = [
@@ -846,15 +881,18 @@ def test_library_taste_matches_marks_asins_umbrella_works_scores_and_missing_ind
     s = cast(Session, None)
     assert api.library_taste(s, []) == {}
     got = api.library_taste(s, [1, 2, 3, 99])
+    assert not sims_path.exists()
     assert got[1].marks == ("want",)
     assert got[1].author_favourite is True
     assert got[1].popularity > 0
     assert got[1].rec_score is not None and got[1].rec_score > 0
-    # Umbrella guard prevents R2's want mark from bleeding onto Rumpole: One
+    # Umbrella guard prevents R2's want mark AND bare-title "rumpole" mark from bleeding onto "Rumpole: One"
     assert got[2].marks == ()
     assert got[3].marks == ()
     assert got[3].popularity > 0
     assert got[99] == api.ListenTaste(marks=(), author_favourite=False, rec_score=None, popularity=42)
+    # Second call with identical inputs hits _score_cache cleanly
+    assert api.library_taste(s, [1, 2, 3, 99]) == got
 
     # Without recs.sqlite, marks and enrichment popularity still work
     empty_dir = tmp_path / "empty"

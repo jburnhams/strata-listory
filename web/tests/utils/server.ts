@@ -173,7 +173,7 @@ export function resetConfig() {
   }, {})
   configState.library = [
     { ...configState.config, cover: { image_id: 11, width: 2400, height: 2400, thumb: '/api/files/sig11/covers/thumbs/11-480.jpg' }, minutes: 725, files: 24, path: '/audio/Red Dragon', group_id: 2, mtime: 1600000000, taste: { marks: ['want'], author_favourite: false, rec_score: 4.8, popularity: 3200 } },
-    { ...second, mtime: 1700000000, taste: { marks: [], author_favourite: true, rec_score: null, popularity: 150 } },
+    { ...second, mtime: 1700000000, taste: { marks: [], author_favourite: true, rec_score: null, popularity: 5000 } },
   ]
 }
 resetConfig()

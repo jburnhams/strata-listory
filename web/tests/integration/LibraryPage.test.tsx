@@ -333,7 +333,7 @@ describe('LibraryPage', () => {
     expect(within(dragon).getByText('Want')).toBeInTheDocument()
     expect(within(dragon).getByText('Rec 4.8 · 3,200 readers')).toBeInTheDocument()
     expect(within(ringers).getByText('Favourite author')).toBeInTheDocument()
-    expect(within(ringers).getByText('150 readers')).toBeInTheDocument()
+    expect(within(ringers).getByText('5,000 readers')).toBeInTheDocument()
 
     const markSelect = screen.getByLabelText('Mark')
     await user.selectOptions(markSelect, 'want')
@@ -359,7 +359,7 @@ describe('LibraryPage', () => {
     await user.selectOptions(screen.getByLabelText('Sort by'), 'popular')
     await waitFor(() => {
       const names = screen.getAllByRole('article').map(a => a.getAttribute('aria-label'))
-      expect(names).toEqual(['Red Dragon', 'Dead Ringers'])
+      expect(names).toEqual(['Dead Ringers', 'Red Dragon'])
     })
   })
 })
